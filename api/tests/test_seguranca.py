@@ -17,14 +17,23 @@ def cliente():
 
 # ------------------------------------------------------------------ configuração
 @pytest.mark.parametrize("campo", ["jwt_secret", "ingest_api_key"])
-@pytest.mark.parametrize("valor", ["", "curto-demais"])
-def test_segredo_vazio_ou_curto_nao_sobe(campo, valor):
+def test_segredo_curto_nao_passa(campo):
     from app.config import Settings
 
     with pytest.raises(ValidationError) as erro:
-        Settings(_env_file=None, **(BASE | {campo: valor}))
-    if valor:
-        assert valor not in str(erro.value)  # o segredo não vai para o log
+        Settings(_env_file=None, **(BASE | {campo: "curto-demais"}))
+    assert "curto-demais" not in str(erro.value)  # o segredo não vai para o log
+
+
+@pytest.mark.parametrize("campo", ["jwt_secret", "ingest_api_key"])
+def test_api_nao_sobe_sem_segredo(campo):
+    """Vazio é aceito na configuração (o motor e a CLI não recebem), mas a API recusa subir."""
+    from app.config import Settings
+
+    cfg = Settings(_env_file=None, **(BASE | {campo: ""}))
+    with pytest.raises(RuntimeError, match=campo.upper()):
+        cfg.exigir_segredos_da_api()
+    Settings(_env_file=None, **BASE).exigir_segredos_da_api()  # com os dois, sobe
 
 
 def test_chaves_por_organizacao():
@@ -101,3 +110,18 @@ def test_cabecalhos(cliente):
     # Host forjado não tira a CSP do dashboard
     r = cliente.get("/", headers={"Host": "exemplo/api/docs?"})
     assert "default-src 'self'" in r.headers.get("Content-Security-Policy", "")
+
+
+# ------------------------------------------------------------------ saúde
+def test_vivo_nao_depende_dos_bancos(cliente):
+    assert cliente.get("/api/vivo").json() == {"ok": True}
+
+
+def test_pronto_responde_503_com_um_banco_fora(cliente, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "_estado_dos_bancos", lambda: {"mysql": "ok", "mongodb": "erro"})
+    r = cliente.get("/api/pronto")
+    assert r.status_code == 503 and r.json()["mongodb"] == "erro"
+    monkeypatch.setattr(main, "_estado_dos_bancos", lambda: {"mysql": "ok", "mongodb": "ok"})
+    assert cliente.get("/api/pronto").status_code == 200

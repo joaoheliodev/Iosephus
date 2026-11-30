@@ -55,6 +55,24 @@ services:
       # Padrão: só a própria máquina acessa. Na EC2, o .env troca para 0.0.0.0:80.
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:8000"
 
+  # Motor de correlação: mesma imagem, processo separado. Só um roda os ciclos por vez (trava no MySQL),
+  # então dá para ter mais de um de pé, como reserva. Não recebe os segredos da API.
+  motor:
+    build: ./api
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      mysql: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    environment:
+      MYSQL_URL: mysql+pymysql://app_soc:${MYSQL_APP_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
+      MONGO_URL: mongodb://app_soc:${MONGO_APP_PASSWORD}@mongo:27017/iosephus?authSource=iosephus
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker", "--saude"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
 volumes:
   mysql-dados:
   mongo-dados:

@@ -13,7 +13,8 @@ db.createRole({
   privileges: [
     { resource: { db: "iosephus", collection: "eventos" },            actions: ["find", "insert", "update"] },
     { resource: { db: "iosephus", collection: "alertas" },            actions: ["find", "insert", "update"] },
-    { resource: { db: "iosephus", collection: "indicadores_ameaca" }, actions: ["find"] }
+    { resource: { db: "iosephus", collection: "indicadores_ameaca" }, actions: ["find"] },
+    { resource: { db: "iosephus", collection: "motor_estado" },       actions: ["find", "insert", "update"] }
   ],   // varreduras e telemetria_rede entram aqui quando a API passar a usá-las
   roles: []
 });
@@ -51,6 +52,9 @@ db.createCollection("alertas");
 db.alertas.createIndex({ organizacao_id: 1, status: 1, criado_em: -1 });               // fila de triagem
 db.alertas.createIndex({ status: 1, criado_em: 1 });                                   // reconciliação
 db.alertas.createIndex({ "regra.id": 1, organizacao_id: 1, "resumo.ip_origem": 1, ativo_id: 1, criado_em: -1 }); // deduplicação
+
+// motor_estado: batimento do motor (hora do último ciclo completo, mostrada em /api/saude)
+db.createCollection("motor_estado");
 
 // indicadores_ameaca: inteligência de ameaças (IoC)
 db.indicadores_ameaca.createIndex({ tipo: 1, valor: 1 }, { unique: true });             // um documento por IoC

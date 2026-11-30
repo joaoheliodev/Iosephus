@@ -14,7 +14,6 @@ BANCOS = bool(os.environ.get("IOSEPHUS_TESTE_BANCOS"))
 os.environ["INGEST_API_KEY"] = "chave-de-teste-do-provedor-com-32-caracteres"
 os.environ["INGEST_API_KEYS"] = "7:chave-de-teste-presa-a-organizacao-7"
 os.environ["JWT_SECRET"] = "segredo-de-teste-com-tamanho-suficiente-32"
-os.environ["WORKER_ATIVO"] = "false"
 # Sem bancos, as URLs apontam para uma porta fechada: um teste de unidade que tocar o banco falha na hora
 os.environ.setdefault("MYSQL_URL", "mysql+pymysql://app_soc:x@127.0.0.1:1/iosephus?charset=utf8mb4")
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:1/iosephus")
@@ -65,3 +64,14 @@ def mysql_app():
     engine = create_engine(os.environ["MYSQL_URL"])
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def cliente_api():
+    """A API em processo (TestClient), falando com os bancos reais pelas credenciais da aplicação."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as cliente:
+        yield cliente

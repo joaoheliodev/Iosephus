@@ -37,17 +37,17 @@ class Settings(BaseSettings):
     mongo_url: str
     mongo_db: str = "iosephus"
 
-    # Segredo vazio ou curto derruba a API na subida: chave vazia aceitaria coletor
-    # sem X-API-Key, e JWT_SECRET vazio deixaria qualquer um forjar o token de login.
-    ingest_api_key: str = Field(min_length=MIN_SEGREDO)  # chave do provedor: vale para qualquer organização
+    # Segredos da API. O motor e a CLI não os recebem, então aqui podem vir vazios; a API não sobe sem
+    # eles (exigir_segredos_da_api): chave vazia aceitaria coletor sem X-API-Key, e JWT_SECRET vazio
+    # deixaria qualquer um forjar o token de login.
+    ingest_api_key: str = ""     # chave do provedor: vale para qualquer organização
     ingest_api_keys: str = ""    # chaves presas a um cliente: "7:chave,8:outra" (é a que vai para o cliente)
-    jwt_secret: str = Field(min_length=MIN_SEGREDO)      # assina o token de login do dashboard
+    jwt_secret: str = ""         # assina o token de login do dashboard
     jwt_horas: int = Field(default=8, ge=1, le=24)
 
     servico_usuario_id: int = 2  # usuário SERVICO que assina promoções e evidências
     correlacao_intervalo_s: int = 30
     reconciliacao_intervalo_s: int = 300
-    worker_ativo: bool = True    # desligado nos testes
 
     # Login: força bruta e exaustão de memória (cada Argon2 usa ~64 MB de RAM)
     login_janela_s: int = 900
@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     # Tamanho máximo do corpo das requisições
     max_corpo_bytes: int = 64 * 1024
     max_corpo_ingestao_bytes: int = 10 * 1024 * 1024
+
+    @field_validator("ingest_api_key", "jwt_secret")
+    @classmethod
+    def _tamanho_minimo(cls, v: str) -> str:
+        if v and len(v) < MIN_SEGREDO:
+            raise ValueError(f"segredo com menos de {MIN_SEGREDO} caracteres")
+        return v
 
     @field_validator("ingest_api_keys")
     @classmethod
@@ -73,6 +80,13 @@ class Settings(BaseSettings):
 
     def chaves_por_organizacao(self) -> dict[str, int]:
         return interpretar_chaves(self.ingest_api_keys)
+
+    def exigir_segredos_da_api(self) -> None:
+        """Falha fechada: a API recusa subir sem os segredos que protegem login e ingestão."""
+        faltando = [nome for nome, valor in (("INGEST_API_KEY", self.ingest_api_key),
+                                             ("JWT_SECRET", self.jwt_secret)) if not valor]
+        if faltando:
+            raise RuntimeError(f"a API não sobe sem {' e '.join(faltando)}")
 
 
 @lru_cache
