@@ -2,7 +2,7 @@
 # estáticos (CVE-2025-62727) e a remontagem de request.url pelo Host (CVE-2026-48710, CVE-2026-54282)
 fastapi==0.165.*
 uvicorn[standard]==0.32.*
-pydantic-settings==2.6.*
+pydantic-settings==2.16.*
 SQLAlchemy==2.0.*
 PyMySQL==1.1.*
 cryptography>=43
