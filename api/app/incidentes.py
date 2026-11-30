@@ -7,7 +7,7 @@ from sqlalchemy import bindparam, text
 
 from .auth import Usuario, exigir
 from .db import linha, mongo, mysql, utc
-from .dominio import STATUS, integridade, transicao_valida
+from .dominio import STATUS, historico_integro, integridade, transicao_valida
 
 router = APIRouter(prefix="/api/incidentes", tags=["incidentes"])
 
@@ -82,10 +82,16 @@ def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"
         evidencias = c.execute(text("""
             SELECT evento_id, hash_sha256, anexada_em FROM incidente_evidencia
              WHERE incidente_id = :i ORDER BY id"""), {"i": incidente_id}).all()
-        historico = [linha(r) for r in c.execute(text("""
-            SELECT h.status_anterior, h.status_novo, h.comentario, h.registrado_em, u.nome AS usuario
+        # A trilha vem com os hashes da cadeia (gatilho historico_encadeia) e é conferida aqui, fora do
+        # banco: quem reescreve ou apaga uma linha do meio com acesso de root quebra a corrente.
+        trilha = c.execute(text("""
+            SELECT h.incidente_id, h.usuario_id, h.status_anterior, h.status_novo, h.comentario,
+                   h.registrado_em, h.hash_anterior, h.hash_linha, u.nome AS usuario
               FROM incidente_historico h JOIN usuarios u ON u.id = h.usuario_id
-             WHERE h.incidente_id = :i ORDER BY h.id"""), {"i": incidente_id}).all()]
+             WHERE h.incidente_id = :i ORDER BY h.id"""), {"i": incidente_id}).all()
+        historico = [{k: v for k, v in linha(r).items()
+                      if k in ("status_anterior", "status_novo", "comentario", "registrado_em", "usuario")}
+                     for r in trilha]
 
     # Ponte MySQL -> MongoDB: ObjectId + hash; nunca FK. A integridade é conferida na cópia da evidência
     # (só acréscimo), recalculando o hash do evento inteiro: IP, horário e usuário também ficam selados.
@@ -128,6 +134,7 @@ def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"
         "vulnerabilidades": vulns,
         "evidencias": linha_do_tempo,
         "historico": historico,
+        "historico_integro": historico_integro(trilha),
         "alerta": alerta,
         "proximos_status": [s for s in STATUS if transicao_valida(inc.status, s)],
     }

@@ -194,7 +194,9 @@ async function abrir(id, marcar = true) {
     ))),
   )));
 
-  blocos.push(el("h3", {}, "Histórico (auditoria)"));
+  blocos.push(el("h3", {}, "Histórico (auditoria) ",
+    el("span", { class: `integridade ${d.historico_integro ? "INTEGRA" : "ADULTERADA"}` },
+      d.historico_integro ? "CADEIA ÍNTEGRA" : "CADEIA QUEBRADA")));
   blocos.push(el("ul", { class: "historico" }, d.historico.map((h) => el("li", {},
     el("span", { class: "quando" }, fmt(h.registrado_em)), " ",
     `${h.status_anterior ? h.status_anterior + " → " : ""}${h.status_novo} · ${h.usuario}`,

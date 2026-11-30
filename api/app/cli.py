@@ -51,8 +51,8 @@ def mfa_ativar(email: str) -> str:
         sys.exit(f"Usuário {email} não encontrado.")
     print(mfa.uri(email, segredo))
     print(f"Segredo para digitar no aplicativo: {mfa.base32(segredo)}", file=sys.stderr)
-    print("A linha acima vira QR code em qualquer gerador. Ela não aparece de novo: o banco guarda o segredo "
-          "cifrado.", file=sys.stderr)
+    print("A linha otpauth:// vira QR code em qualquer gerador. O segredo não aparece de novo: o banco guarda "
+          "só a versão cifrada.", file=sys.stderr)
     return mfa.base32(segredo)
 
 
