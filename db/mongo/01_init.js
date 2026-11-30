@@ -31,18 +31,21 @@ db.createUser({ user: "ios_api", pwd: senhaApi, roles: [{ role: "iosephus_api", 
 db.createUser({ user: "ios_motor", pwd: senhaMotor, roles: [{ role: "iosephus_motor", db: "iosephus" }] });
 
 // meta: versão do schema. A API e o motor recusam subir num banco de outra versão
-db.meta.insertOne({ _id: "schema", versao: 2 });
+db.meta.insertOne({ _id: "schema", versao: 3 });
 
 // eventos: fato bruto, um envelope comum para qualquer fonte
 db.createCollection("eventos", {
   validator: { $jsonSchema: {
     bsonType: "object",
-    required: ["organizacao_id", "fonte", "ocorrido_em", "recebido_em", "bruto", "hash_evento"],
+    required: ["organizacao_id", "coletor_id", "evento_uid", "fonte", "ocorrido_em", "recebido_em", "bruto",
+               "hash_evento"],
     properties: {
       organizacao_id: { bsonType: ["int", "long"] },
+      coletor_id:     { bsonType: ["int", "long"] },                // quem entregou (chave autenticada)
+      evento_uid:     { bsonType: "string", pattern: "^[0-9a-f]{64}$" },  // coletor + lote + posição
       ativo_id:       { bsonType: ["int", "long", "null"] },   // null = dispositivo fora do inventário
       fonte: { bsonType: "object", required: ["tipo", "produto"],
-               properties: { tipo: { enum: ["autenticacao", "firewall", "ids", "edr", "dns"] } } },
+               properties: { tipo: { enum: ["autenticacao", "firewall", "ids", "edr", "dns", "banco_dados"] } } },
       ocorrido_em: { bsonType: "date" },
       recebido_em: { bsonType: "date" },
       bruto:       { bsonType: "string" },
@@ -51,6 +54,7 @@ db.createCollection("eventos", {
     }
   } }
 });
+db.eventos.createIndex({ evento_uid: 1 }, { unique: true });                           // reenvio do coletor não duplica
 db.eventos.createIndex({ organizacao_id: 1, ocorrido_em: -1 });                        // linha do tempo do cliente
 db.eventos.createIndex({ organizacao_id: 1, "rede.ip_origem": 1, ocorrido_em: -1 });   // pivô pelo IP atacante
 db.eventos.createIndex({ "fonte.tipo": 1, "dados.evento_id": 1, ocorrido_em: -1 });   // janela do motor de correlação

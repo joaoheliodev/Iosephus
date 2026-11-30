@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Simula o cenário de Vale Verde contra a API (horário atual, para a regra disparar).
 
-  INGEST_API_KEY=... python3 scripts/simular_ataque.py                # http://127.0.0.1:8000
-  INGEST_API_KEY=... python3 scripts/simular_ataque.py http://IP-DA-EC2
+  COLETOR_CHAVE=... python3 scripts/simular_ataque.py                 # http://127.0.0.1:8000
+  COLETOR_CHAVE=... python3 scripts/simular_ataque.py http://IP-DA-EC2
+
+A chave é de um coletor da organização 7 (Prefeitura de Vale Verde):
+  docker compose run --rm admin coletor-criar 7 simulador
 
 O que vai acontecer:
   1. o firewall registra o RDP exposto por NAT e o IDS, uma varredura de SSH;
@@ -17,14 +20,17 @@ import os
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 
 URL = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000").rstrip("/")
-CHAVE = os.environ.get("INGEST_API_KEY") or sys.exit("Defina INGEST_API_KEY (está no .env).")
+CHAVE = os.environ.get("COLETOR_CHAVE") or sys.exit(
+    "Defina COLETOR_CHAVE: docker compose run --rm admin coletor-criar 7 simulador")
 ORG = 7
 ATACANTE = "203.0.113.45"
 ALVO = "10.20.0.15"
-AUTH = {"tipo": "autenticacao", "produto": "Windows Security", "coletor": "agente-srv-arquivos"}
+AUTH = {"tipo": "autenticacao", "produto": "Windows Security", "coletor": "agente-srv-arquivos",
+        "formato": "windows-security"}
 
 
 def xml_windows(evento_id: int, quando: datetime, usuario: str, ip: str, extra: str) -> str:
@@ -76,7 +82,8 @@ def montar_cenario() -> list[dict]:
 
 
 def main() -> None:
-    corpo = json.dumps({"eventos": montar_cenario()}).encode()
+    # lote_id escolhido aqui e repetido num reenvio: a API não grava o mesmo lote duas vezes
+    corpo = json.dumps({"lote_id": uuid.uuid4().hex, "eventos": montar_cenario()}).encode()
     req = urllib.request.Request(f"{URL}/api/eventos", data=corpo, method="POST",
                                  headers={"Content-Type": "application/json", "X-API-Key": CHAVE})
     try:

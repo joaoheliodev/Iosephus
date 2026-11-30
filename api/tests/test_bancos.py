@@ -4,6 +4,7 @@ Cada processo tem a sua conta (db/mysql/02_usuarios.sh, db/mongo/01_init.js), e 
 ela consegue o que o processo precisa e nada além. Vários reproduzem achados da auditoria
 (docs/auditoria-e-evolucao.md) que esta versão corrige: o nome do achado está no texto do teste.
 """
+import secrets
 import time
 from datetime import datetime, timezone
 
@@ -23,8 +24,9 @@ ANO_2000 = datetime(2000, 1, 1, tzinfo=timezone.utc)
 def _evento(**extra) -> dict:
     """Documento que passa no $jsonSchema de eventos, com o hash calculado como na ingestão."""
     agora = datetime.now(timezone.utc).replace(microsecond=0)
-    doc = {"organizacao_id": 7, "fonte": {"tipo": "dns", "produto": "teste"}, "ocorrido_em": agora,
-           "recebido_em": agora, "bruto": "q"} | extra
+    doc = {"organizacao_id": 7, "coletor_id": 1, "evento_uid": secrets.token_hex(32),
+           "fonte": {"tipo": "dns", "produto": "teste"}, "ocorrido_em": agora, "recebido_em": agora,
+           "bruto": "q"} | extra
     return doc | {"hash_evento": hash_evento(doc)}
 
 

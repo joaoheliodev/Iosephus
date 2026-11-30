@@ -1,16 +1,21 @@
-"""Ingestão: o coletor manda o log, a API calcula o hash e grava o fato bruto no MongoDB."""
+"""Ingestão: o coletor manda o lote, a API valida, sela (hash) e grava o fato bruto no MongoDB."""
 import ipaddress
 import json
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
+from pymongo.errors import BulkWriteError
 from sqlalchemy import bindparam, text
 
 from .auth import chave_coletor
+from .coletores import Coletor
+from .config import settings
 from .db import mongo, mysql
-from .dominio import em_milissegundos, hash_evento
+from .dominio import em_milissegundos, hash_evento, sha256
+from .normalizacao import normalizar
 
 router = APIRouter(prefix="/api", tags=["ingestão"])
 MAX_ID = 4_294_967_295  # INT UNSIGNED do MySQL
@@ -31,9 +36,10 @@ def _cabe_no_bson(valor) -> bool:
 
 
 class Fonte(BaseModel):
-    tipo: Literal["autenticacao", "firewall", "ids", "edr", "dns"]
+    tipo: Literal["autenticacao", "firewall", "ids", "edr", "dns", "banco_dados"]
     produto: str = Field(max_length=80)
-    coletor: str | None = Field(default=None, max_length=80)
+    coletor: str | None = Field(default=None, max_length=80)   # rótulo declarado pelo agente
+    formato: Literal["windows-security", "postgresql"] | None = None  # escolhe o parser (app.normalizacao)
 
 
 class Rede(BaseModel):
@@ -79,6 +85,9 @@ class EventoIn(BaseModel):
 
 
 class Lote(BaseModel):
+    # Escolhido pelo coletor e repetido no reenvio: o mesmo lote nunca entra duas vezes.
+    # Sem ele, a API sorteia um, e um reenvio depois de timeout duplica os eventos.
+    lote_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
     eventos: list[EventoIn] = Field(min_length=1, max_length=1000)
 
 
@@ -97,38 +106,52 @@ def _resolver_ativos(eventos: list[EventoIn]) -> dict[tuple[int, str], int]:
     return {(r.organizacao_id, r.ip): r.id for r in rows}
 
 
+def _fora_do_prazo(eventos: list[EventoIn], agora: datetime) -> list[int]:
+    """Índices com data impossível: no futuro além da tolerância, ou mais antiga que a retenção.
+
+    Sem isso, um coletor com relógio errado (ou uma chave vazada) plantaria eventos no futuro, para
+    disparar ou esconder correlações, ou no passado, onde nenhuma regra olha.
+    """
+    cfg = settings()
+    limite_futuro = agora + timedelta(seconds=cfg.relogio_tolerancia_s)
+    limite_passado = agora - timedelta(days=cfg.retencao_dias)
+    return [i for i, e in enumerate(eventos) if not limite_passado <= e.ocorrido_em <= limite_futuro]
+
+
 @router.post("/eventos", status_code=201)
-def receber(lote: Lote, org_da_chave: int | None = Depends(chave_coletor)):
-    orgs = sorted({e.organizacao_id for e in lote.eventos})
-    # Chave entregue a um cliente só grava eventos do próprio cliente
-    if org_da_chave is not None and orgs != [org_da_chave]:
+def receber(lote: Lote, coletor: Coletor = Depends(chave_coletor)):
+    # Toda chave é presa a um cliente: o coletor só grava eventos do próprio cliente
+    if any(e.organizacao_id != coletor.organizacao_id for e in lote.eventos):
         raise HTTPException(403, "Esta chave de coletor só envia eventos da própria organização")
+    agora = em_milissegundos(datetime.now(timezone.utc))
+    fora = _fora_do_prazo(lote.eventos, agora)
+    if fora:
+        raise HTTPException(422, {"erro": "ocorrido_em fora do intervalo aceito (confira o relógio do coletor)",
+                                  "eventos": fora[:50]})
     informados = sorted({e.ativo_id for e in lote.eventos if e.ativo_id is not None})
-    with mysql().connect() as c:
-        existentes = set(c.execute(
-            text("SELECT id FROM organizacoes WHERE id IN :ids").bindparams(bindparam("ids", expanding=True)),
-            {"ids": orgs}).scalars().all())
-        dono_do_ativo = dict(c.execute(
-            text("SELECT id, organizacao_id FROM ativos WHERE id IN :ids")
-            .bindparams(bindparam("ids", expanding=True)), {"ids": informados}).all()) if informados else {}
-    desconhecidas = set(orgs) - existentes
-    if desconhecidas:
-        raise HTTPException(422, f"Organização inexistente: {sorted(desconhecidas)}")
-    # ativo_id de outro cliente ligaria o incidente (e o detalhe que o gestor vê) a um ativo alheio
-    alheios = sorted({e.ativo_id for e in lote.eventos
-                      if e.ativo_id is not None and dono_do_ativo.get(e.ativo_id) != e.organizacao_id})
-    if alheios:
-        raise HTTPException(422, f"Ativo inexistente na organização do evento: {alheios}")
+    if informados:
+        with mysql().connect() as c:
+            dono_do_ativo = dict(c.execute(
+                text("SELECT id, organizacao_id FROM ativos WHERE id IN :ids")
+                .bindparams(bindparam("ids", expanding=True)), {"ids": informados}).all())
+        # ativo_id de outro cliente ligaria o incidente (e o detalhe que o gestor vê) a um ativo alheio
+        alheios = sorted({e.ativo_id for e in lote.eventos
+                          if e.ativo_id is not None and dono_do_ativo.get(e.ativo_id) != e.organizacao_id})
+        if alheios:
+            raise HTTPException(422, f"Ativo inexistente na organização do evento: {alheios}")
 
     ativos = _resolver_ativos(lote.eventos)
-    agora = em_milissegundos(datetime.now(timezone.utc))
+    lote_id = lote.lote_id or uuid.uuid4().hex
     documentos = []
-    for e in lote.eventos:
+    for i, e in enumerate(lote.eventos):
         ativo_id = e.ativo_id
         if ativo_id is None and e.rede and e.rede.ip_destino:
             ativo_id = ativos.get((e.organizacao_id, e.rede.ip_destino))
         doc = {
             "organizacao_id": e.organizacao_id,
+            "coletor_id": coletor.id,                 # quem entregou, autenticado (não o rótulo declarado)
+            "lote_id": lote_id,
+            "evento_uid": sha256(f"{coletor.id}|{lote_id}|{i}"),  # índice único: o reenvio não duplica
             "ativo_id": ativo_id,                     # None = fora do inventário
             "fonte": e.fonte.model_dump(exclude_none=True),
             "ocorrido_em": e.ocorrido_em,
@@ -138,7 +161,17 @@ def receber(lote: Lote, org_da_chave: int | None = Depends(chave_coletor)):
             "dados": json.loads(json.dumps(e.dados)),  # garante JSON puro
             "bruto": e.bruto,
         }
-        doc["hash_evento"] = hash_evento(doc)         # base da cadeia de custódia: cobre o evento inteiro
+        doc["hash_evento"] = hash_evento(doc)          # base da cadeia de custódia: cobre o evento inteiro
+        corpo = normalizar(doc)                        # derivado, fora do hash: refeito a partir do bruto
+        if corpo:
+            doc["ocsf"] = corpo
         documentos.append(doc)
-    resultado = mongo().eventos.insert_many(documentos, ordered=True)
-    return {"recebidos": len(resultado.inserted_ids), "ids": [str(i) for i in resultado.inserted_ids]}
+
+    inseridos = len(documentos)
+    try:
+        mongo().eventos.insert_many(documentos, ordered=False)
+    except BulkWriteError as erro:
+        if any(w["code"] != 11000 for w in erro.details["writeErrors"]):
+            raise
+        inseridos = erro.details["nInserted"]          # o resto já tinha chegado num envio anterior
+    return {"recebidos": inseridos, "duplicados": len(documentos) - inseridos, "lote_id": lote_id}

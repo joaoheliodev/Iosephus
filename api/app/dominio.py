@@ -11,8 +11,8 @@ MAX_REFERENCIAS_ALERTA = 100  # teto de eventos_ids por alerta (limite de 16 MB 
 
 # Tudo o que o servidor recebeu ou atribuiu ao evento. O que for derivado depois (por um parser) fica de
 # fora: muda quando o parser melhora, e o verificador refaz a derivação a partir do bruto.
-CAMPOS_DO_HASH = ("organizacao_id", "ativo_id", "fonte", "ocorrido_em", "recebido_em", "severidade",
-                  "rede", "dados", "bruto")
+CAMPOS_DO_HASH = ("organizacao_id", "coletor_id", "lote_id", "evento_uid", "ativo_id", "fonte",
+                  "ocorrido_em", "recebido_em", "severidade", "rede", "dados", "bruto")
 
 
 def sha256(texto: str) -> str:

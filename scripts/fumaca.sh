@@ -23,8 +23,12 @@ echo
 incidentes() {
   compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N iosephus -e "SELECT COUNT(*) FROM incidentes"'
 }
-INGEST_API_KEY=$(grep '^INGEST_API_KEY=' "$ENV_FUMACA" | cut -d= -f2) \
-  "$PYTHON" scripts/simular_ataque.py "http://127.0.0.1:$PORTA" || falhou "o simulador falhou"
+# O coletor do simulador ganha uma chave própria, criada pela CLI com a conta de administração.
+# A imagem do admin é construída antes: senão o log do build sairia junto com a chave.
+compose --profile admin build -q admin || falhou "não construiu a imagem do admin"
+CHAVE=$(compose run --rm -T admin coletor-criar 7 fumaca 2>/dev/null | grep -E '^ios_[0-9]+_' | tail -1)
+[ -n "$CHAVE" ] || falhou "não criou o coletor"
+COLETOR_CHAVE="$CHAVE" "$PYTHON" scripts/simular_ataque.py "http://127.0.0.1:$PORTA" || falhou "o simulador falhou"
 
 for _ in $(seq 1 45); do
   [ "$(incidentes)" = "1" ] && { echo "fumaça: o ataque simulado virou incidente"; exit 0; }

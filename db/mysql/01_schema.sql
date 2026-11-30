@@ -55,6 +55,20 @@ CREATE TABLE usuarios (
   FOREIGN KEY (perfil_id)      REFERENCES perfis(id)
 );
 
+CREATE TABLE coletores (                          -- uma credencial por coletor, presa a um cliente
+  id             INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  organizacao_id INT UNSIGNED NOT NULL,
+  nome           VARCHAR(80)  NOT NULL,
+  segredo_sha256 CHAR(64)     NOT NULL,           -- só o hash: a chave aparece uma vez, na criação
+  criado_em      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expira_em      DATETIME,                        -- NULL = sem validade
+  revogado_em    DATETIME,                        -- vale em até 30 s na API, sem reiniciar
+  ultimo_uso_em  DATETIME,
+  UNIQUE (organizacao_id, nome),
+  FOREIGN KEY (organizacao_id) REFERENCES organizacoes(id),
+  CHECK (segredo_sha256 REGEXP '^[0-9a-f]{64}$')
+);
+
 -- B. Ativos e vulnerabilidades ----------------------------------------------
 CREATE TABLE ativos (
   id                  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -178,7 +192,7 @@ CREATE TABLE schema_versao (                      -- a API e o motor recusam sub
   versao      SMALLINT UNSIGNED PRIMARY KEY,
   aplicada_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-INSERT INTO schema_versao (versao) VALUES (2);
+INSERT INTO schema_versao (versao) VALUES (3);
 
 -- D. Regras que valem para qualquer conta, até para quem escreve SQL direto no banco -----------------
 DELIMITER //

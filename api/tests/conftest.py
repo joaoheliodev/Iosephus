@@ -11,9 +11,7 @@ import pytest
 
 BANCOS = bool(os.environ.get("IOSEPHUS_TESTE_BANCOS"))
 
-# Segredos de teste, iguais para todos os módulos: settings() é lido uma vez e fica em cache
-os.environ["INGEST_API_KEY"] = "chave-de-teste-do-provedor-com-32-caracteres"
-os.environ["INGEST_API_KEYS"] = "7:chave-de-teste-presa-a-organizacao-7"
+# Segredo de teste, igual para todos os módulos: settings() é lido uma vez e fica em cache
 os.environ["JWT_SECRET"] = "segredo-de-teste-com-tamanho-suficiente-32"
 # Sem bancos, as URLs apontam para uma porta fechada: um teste de unidade que tocar o banco falha na hora
 os.environ.setdefault("MYSQL_URL", "mysql+pymysql://app_soc:x@127.0.0.1:1/iosephus?charset=utf8mb4")
@@ -131,3 +129,18 @@ def cliente_api():
 
     with TestClient(app) as cliente:
         yield cliente
+
+
+@pytest.fixture(scope="session")
+def novo_coletor():
+    """novo_coletor(7) -> chave de um coletor novo da organização 7, criado com a conta de administração."""
+    from itertools import count
+
+    from app import coletores
+
+    numero = count(1)
+
+    def criar(organizacao_id: int = 7, dias: int | None = None) -> str:
+        with _credenciais(os.environ["MYSQL_ADMIN_URL"]):
+            return coletores.criar(organizacao_id, f"teste-{next(numero)}", dias)
+    return criar

@@ -12,6 +12,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from . import coletores
+from .coletores import Coletor
 from .config import settings
 from .db import mysql
 from .limites import LimitadorDeTentativas
@@ -89,22 +91,12 @@ def exigir(permissao: str):
     return dependencia
 
 
-def chave_coletor(x_api_key: str = Header(default="")) -> int | None:
-    """Valida a X-API-Key e devolve a organização a que ela está presa (None = chave do provedor).
-
-    Compara com todas as chaves, sempre, para o tempo de resposta não indicar qual quase bateu.
-    """
-    cfg = settings()
-    recebida = x_api_key.encode()
-    valida, organizacao = False, None
-    if recebida:
-        valida = secrets.compare_digest(recebida, cfg.ingest_api_key.encode())
-        for chave, org_id in cfg.chaves_por_organizacao().items():
-            if secrets.compare_digest(recebida, chave.encode()):
-                valida, organizacao = True, org_id
-    if not valida:
+def chave_coletor(x_api_key: str = Header(default="")) -> Coletor:
+    """Valida a X-API-Key (uma chave por coletor, ver app.coletores) e devolve o coletor dono dela."""
+    coletor = coletores.autenticar(x_api_key)
+    if coletor is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Chave de coletor inválida")
-    return organizacao
+    return coletor
 
 
 class Login(BaseModel):

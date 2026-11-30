@@ -1,10 +1,8 @@
 """Proteções que não precisam de banco: configuração, chaves, limites e cabeçalhos."""
 import pytest
-from fastapi import HTTPException
 from pydantic import ValidationError
 
-BASE = {"mysql_url": "mysql+pymysql://x", "mongo_url": "mongodb://x",
-        "ingest_api_key": "p" * 32, "jwt_secret": "j" * 32}
+BASE = {"mysql_url": "mysql+pymysql://x", "mongo_url": "mongodb://x", "jwt_secret": "j" * 32}
 
 
 @pytest.fixture
@@ -12,55 +10,43 @@ def cliente():
     from fastapi.testclient import TestClient
 
     from app.main import app
-    return TestClient(app)  # sem "with": não sobe o motor
+    return TestClient(app)  # sem "with": não roda a subida (nem a checagem dos bancos)
 
 
 # ------------------------------------------------------------------ configuração
-@pytest.mark.parametrize("campo", ["jwt_secret", "ingest_api_key"])
-def test_segredo_curto_nao_passa(campo):
+def test_segredo_curto_nao_passa():
     from app.config import Settings
 
     with pytest.raises(ValidationError) as erro:
-        Settings(_env_file=None, **(BASE | {campo: "curto-demais"}))
+        Settings(_env_file=None, **(BASE | {"jwt_secret": "curto-demais"}))
     assert "curto-demais" not in str(erro.value)  # o segredo não vai para o log
 
 
-@pytest.mark.parametrize("campo", ["jwt_secret", "ingest_api_key"])
-def test_api_nao_sobe_sem_segredo(campo):
+def test_api_nao_sobe_sem_segredo():
     """Vazio é aceito na configuração (o motor e a CLI não recebem), mas a API recusa subir."""
     from app.config import Settings
 
-    cfg = Settings(_env_file=None, **(BASE | {campo: ""}))
-    with pytest.raises(RuntimeError, match=campo.upper()):
-        cfg.exigir_segredos_da_api()
-    Settings(_env_file=None, **BASE).exigir_segredos_da_api()  # com os dois, sobe
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        Settings(_env_file=None, **(BASE | {"jwt_secret": ""})).exigir_segredos_da_api()
+    Settings(_env_file=None, **BASE).exigir_segredos_da_api()  # com o segredo, sobe
 
 
-def test_chaves_por_organizacao():
-    from app.config import Settings, interpretar_chaves
+# ------------------------------------------------------------------ chave de coletor
+def test_formato_da_chave_de_coletor():
+    from app import coletores
 
-    a, b = "a" * 32, "b" * 40
-    assert interpretar_chaves(f" 7:{a} , 8:{b},") == {a: 7, b: 8}
-    for ruim in ("7", f"x:{a}", f"0:{a}", "7:curta", f"7:{a},8:{a}"):
-        with pytest.raises(ValueError) as erro:
-            interpretar_chaves(ruim)
-        assert a not in str(erro.value)
-    with pytest.raises(ValidationError):  # a chave do cliente não pode ser a do provedor
-        Settings(_env_file=None, **(BASE | {"ingest_api_keys": f"7:{'p' * 32}"}))
+    assert coletores.FORMATO.match("ios_12_" + "a" * 43)
+    for ruim in ("", "ios_12_curta", "ios_0_" + "a" * 43, "ios_x_" + "a" * 43, "ios_12_" + "a" * 42 + "!",
+                 "chave-antiga-do-provedor-com-mais-de-32-caracteres"):
+        assert not coletores.FORMATO.match(ruim)
 
 
-def test_chave_coletor(monkeypatch):
-    from app import auth
-    from app.config import Settings
+def test_chave_malformada_nem_chega_ao_banco(monkeypatch):
+    from app import coletores
 
-    cfg = Settings(_env_file=None, **(BASE | {"ingest_api_keys": f"7:{'c' * 32}"}))
-    monkeypatch.setattr(auth, "settings", lambda: cfg)
-    assert auth.chave_coletor("p" * 32) is None   # provedor: qualquer organização
-    assert auth.chave_coletor("c" * 32) == 7      # cliente: só a organização 7
-    for ruim in ("", "c" * 31, "x" * 32):
-        with pytest.raises(HTTPException) as erro:
-            auth.chave_coletor(ruim)
-        assert erro.value.status_code == 401
+    monkeypatch.setattr(coletores, "_buscar", lambda i: pytest.fail("não devia consultar o banco"))
+    assert coletores.autenticar("") is None
+    assert coletores.autenticar("qualquer coisa") is None
 
 
 # ------------------------------------------------------------------ limitador

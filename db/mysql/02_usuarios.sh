@@ -4,7 +4,8 @@
 #
 #   ios_api    a API: lê o que o painel mostra; só avança o status do incidente e acrescenta histórico
 #   ios_motor  o motor: lê regras e prazos; só insere incidente, ativo do incidente, evidência e histórico
-#   ios_admin  a CLI (docker compose run --rm admin ...): troca senhas. Nenhum processo fixo tem esta senha
+#   ios_admin  a CLI (docker compose run --rm admin ...): troca senhas, cria e revoga coletores.
+#              Nenhum processo fixo tem esta senha
 #
 # Ninguém tem DELETE. Evidência e histórico só aceitam INSERT, e os gatilhos do 01_schema.sql valem para
 # todas as contas: o histórico é encadeado, e o incidente não volta de status nem muda de cliente.
@@ -43,6 +44,7 @@ docker_process_sql --database=iosephus <<-EOSQL
 	GRANT SELECT ON iosephus.incidente_ativo       TO 'ios_api'@'%';
 	GRANT SELECT ON iosephus.incidente_evidencia   TO 'ios_api'@'%';
 	GRANT SELECT ON iosephus.schema_versao         TO 'ios_api'@'%';
+	GRANT SELECT, UPDATE (ultimo_uso_em) ON iosephus.coletores TO 'ios_api'@'%';
 	GRANT SELECT, INSERT ON iosephus.incidente_historico TO 'ios_api'@'%';
 	GRANT SELECT, UPDATE (status, analista_id, primeira_resposta_em, encerrado_em)
 	      ON iosephus.incidentes TO 'ios_api'@'%';
@@ -60,5 +62,7 @@ docker_process_sql --database=iosephus <<-EOSQL
 
 	CREATE USER 'ios_admin'@'%' IDENTIFIED BY '${admin}';
 	GRANT SELECT ON iosephus.schema_versao TO 'ios_admin'@'%';
+	GRANT SELECT ON iosephus.organizacoes  TO 'ios_admin'@'%';
 	GRANT SELECT, UPDATE (senha_hash) ON iosephus.usuarios TO 'ios_admin'@'%';
+	GRANT SELECT, INSERT, UPDATE (revogado_em) ON iosephus.coletores TO 'ios_admin'@'%';
 EOSQL

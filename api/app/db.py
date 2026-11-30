@@ -14,7 +14,7 @@ _engine: Engine | None = None
 _mongo: Database | None = None
 
 # Versão que este código espera dos dois bancos (db/mysql/01_schema.sql e db/mongo/01_init.js)
-SCHEMA_VERSAO = 2
+SCHEMA_VERSAO = 3
 
 
 class SchemaDesatualizado(RuntimeError):

@@ -19,20 +19,26 @@ from app.dominio import hash_evento
 pytestmark = pytest.mark.bancos
 
 RAIZ = Path(__file__).resolve().parents[2]
-CHAVE = os.environ["INGEST_API_KEY"]
-CHAVE_VALE_VERDE = os.environ["INGEST_API_KEYS"].split(":", 1)[1]
 SENHA = "senha-de-teste-123"
 
 
 def _simulador():
+    """Carrega scripts/simular_ataque.py como módulo, só para usar montar_cenario()."""
     spec = importlib.util.spec_from_file_location("simulador", RAIZ / "scripts" / "simular_ataque.py")
     argv, sys.argv = sys.argv, ["simular_ataque.py"]
+    os.environ.setdefault("COLETOR_CHAVE", "nao-usada-nos-testes")  # o script exige ao carregar
     try:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     finally:
         sys.argv = argv
     return mod
+
+
+@pytest.fixture(scope="module")
+def chave(novo_coletor):
+    """Chave de um coletor da Prefeitura de Vale Verde (organização 7)."""
+    return novo_coletor(7)
 
 
 @pytest.fixture(scope="module")
@@ -57,23 +63,27 @@ def _login(cliente, email):
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
-def test_ingestao_exige_chave_e_organizacao(ambiente):
+def _evento(**extra):
+    ontem = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    return {"organizacao_id": 7, "fonte": {"tipo": "dns", "produto": "x"}, "ocorrido_em": ontem,
+            "bruto": "q"} | extra
+
+
+def test_ingestao_exige_chave_e_organizacao(ambiente, chave):
     cliente, _ = ambiente
-    evento = {"organizacao_id": 7, "fonte": {"tipo": "dns", "produto": "x"},
-              "ocorrido_em": "2026-11-21T10:00:00Z", "bruto": "q"}
-    assert cliente.post("/api/eventos", json={"eventos": [evento]}).status_code == 401
-    r = cliente.post("/api/eventos", json={"eventos": [evento | {"organizacao_id": 999}]},
-                     headers={"X-API-Key": CHAVE})
-    assert r.status_code == 422
+    assert cliente.post("/api/eventos", json={"eventos": [_evento()]}).status_code == 401
+    r = cliente.post("/api/eventos", json={"eventos": [_evento(organizacao_id=999)]},
+                     headers={"X-API-Key": chave})
+    assert r.status_code == 403
 
 
-def test_fluxo_completo(ambiente, como_motor):
+def test_fluxo_completo(ambiente, como_motor, chave):
     from app import motor
 
     cliente, m = ambiente
     m.eventos.delete_many({})
     eventos = _simulador().montar_cenario()
-    r = cliente.post("/api/eventos", json={"eventos": eventos}, headers={"X-API-Key": CHAVE})
+    r = cliente.post("/api/eventos", json={"eventos": eventos}, headers={"X-API-Key": chave})
     assert r.status_code == 201 and r.json()["recebidos"] == 45
 
     # Ingestão: hash do evento inteiro e ativo resolvido pelo IP de destino
@@ -184,33 +194,27 @@ def test_login_negado(ambiente):
     assert cliente.get("/api/incidentes").status_code == 401
 
 
-def _evento(**extra):
-    return {"organizacao_id": 7, "fonte": {"tipo": "dns", "produto": "x"},
-            "ocorrido_em": "2026-11-21T10:00:00Z", "bruto": "q"} | extra
-
-
-def test_chave_presa_a_organizacao(ambiente):
-    """A chave entregue a um cliente não grava eventos em nome de outro."""
+def test_chave_presa_a_organizacao(ambiente, chave, novo_coletor):
+    """Toda chave é de um coletor de um cliente: não grava eventos em nome de outro."""
     cliente, _ = ambiente
-    h = {"X-API-Key": CHAVE_VALE_VERDE}
+    h = {"X-API-Key": chave}
     assert cliente.post("/api/eventos", json={"eventos": [_evento()]}, headers=h).status_code == 201
     outro = {"eventos": [_evento(), _evento(organizacao_id=1)]}
     assert cliente.post("/api/eventos", json=outro, headers=h).status_code == 403
-    # A chave do provedor continua valendo para qualquer organização
-    r = cliente.post("/api/eventos", json=outro, headers={"X-API-Key": CHAVE})
-    assert r.status_code == 201
+    h_provedor = {"X-API-Key": novo_coletor(1)}   # nem a chave de um coletor do próprio provedor
+    assert cliente.post("/api/eventos", json={"eventos": [_evento()]}, headers=h_provedor).status_code == 403
 
 
-def test_ativo_de_outra_organizacao(ambiente):
+def test_ativo_de_outra_organizacao(ambiente, chave, novo_coletor):
     """ativo_id informado pelo coletor precisa ser da organização do evento."""
     cliente, _ = ambiente
-    h = {"X-API-Key": CHAVE}
+    h_provedor = {"X-API-Key": novo_coletor(1)}
     for ativo in (42, 999999):  # 42 é da organização 7; 999999 não existe
         r = cliente.post("/api/eventos", json={"eventos": [_evento(organizacao_id=1, ativo_id=ativo)]},
-                         headers=h)
+                         headers=h_provedor)
         assert r.status_code == 422, r.text
     assert cliente.post("/api/eventos", json={"eventos": [_evento(ativo_id=42)]},
-                        headers=h).status_code == 201
+                        headers={"X-API-Key": chave}).status_code == 201
 
 
 def test_limite_de_tentativas_de_login(ambiente):
