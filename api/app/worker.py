@@ -22,7 +22,7 @@ from sqlalchemy.pool import NullPool
 
 from . import motor
 from .config import settings
-from .db import mongo
+from .db import mongo, verificar_schema
 
 log = logging.getLogger("iosephus.worker")
 TRAVA = "iosephus_motor"
@@ -79,6 +79,7 @@ def registrar_batimento() -> None:
 
 def executar(parar: threading.Event, lideranca: Lideranca | None = None) -> None:
     cfg = settings()
+    verificar_schema()
     lideranca = lideranca or Lideranca(cfg.mysql_url)
     ultima_reconciliacao = 0.0
     era_lider = None

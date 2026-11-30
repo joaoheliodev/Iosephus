@@ -1,22 +1,24 @@
 """Motor: correlaciona eventos (MongoDB), cria alertas e promove a incidente (MySQL).
 
 Ordem que garante consistência entre os dois bancos:
-  1. transação no MySQL (incidente + ativo + evidências + histórico) -> COMMIT
-  2. só depois atualiza o MongoDB (alerta PROMOVIDO, eventos preservados)
-Se cair entre 1 e 2, a reconciliação conserta: ela é idempotente e o UNIQUE de
-incidentes.alerta_origem_id impede promover o mesmo alerta duas vezes.
+  1. copia os eventos do alerta para evidencias (MongoDB, só acréscimo, sem TTL)
+  2. transação no MySQL (incidente + ativo + evidências + histórico) -> COMMIT
+  3. só depois marca o alerta como PROMOVIDO
+Se cair no meio, a reconciliação conserta: a cópia repetida esbarra no índice único (e é ignorada), e o
+UNIQUE de incidentes.alerta_origem_id impede promover o mesmo alerta duas vezes.
 """
 import json
 import logging
 from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
+from pymongo.errors import BulkWriteError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from .config import settings
 from .db import mongo, mysql
-from .dominio import MAX_REFERENCIAS_ALERTA, severidade_alerta
+from .dominio import MAX_REFERENCIAS_ALERTA, em_milissegundos, hash_evento, severidade_alerta
 
 log = logging.getLogger("iosephus.motor")
 
@@ -120,12 +122,31 @@ def correlacionar(agora: datetime | None = None) -> list[ObjectId]:
 # ---------------------------------------------------------------------------
 # Promoção: alerta (MongoDB) -> incidente (MySQL)
 # ---------------------------------------------------------------------------
+def _copiar_evidencias(alerta_oid, ids: list) -> dict:
+    """Copia os eventos para evidencias e devolve {evento_id: hash} das cópias (as que valem como prova)."""
+    m = mongo()
+    agora = em_milissegundos(datetime.now(timezone.utc))
+    copias = [{"evento_id": d["_id"], "primeiro_alerta_id": alerta_oid, "evento": d,
+               "hash_evento": d["hash_evento"], "copiada_em": agora}
+              for d in m.eventos.find({"_id": {"$in": ids}})]
+    if copias:
+        try:
+            m.evidencias.insert_many(copias, ordered=False)
+        except BulkWriteError as erro:  # 11000: já copiada por outra promoção ou por uma tentativa anterior
+            if any(w["code"] != 11000 for w in erro.details["writeErrors"]):
+                raise
+    divergentes = [str(c["evento_id"]) for c in copias if hash_evento(c["evento"]) != c["hash_evento"]]
+    if divergentes:  # mudou entre a ingestão e a promoção: o painel vai mostrar ADULTERADA
+        log.warning("alerta %s: eventos divergentes do hash da ingestão: %s", alerta_oid, divergentes)
+    return {d["evento_id"]: d["hash_evento"]
+            for d in m.evidencias.find({"evento_id": {"$in": ids}}, {"evento_id": 1, "hash_evento": 1})}
+
+
 def promover(alerta: dict) -> int:
     m = mongo()
     alerta_id = str(alerta["_id"])
     ids = alerta.get("eventos_ids", [])
-    hashes = {d["_id"]: d["hash_bruto"]
-              for d in m.eventos.find({"_id": {"$in": ids}}, {"hash_bruto": 1})}
+    hashes = _copiar_evidencias(alerta["_id"], ids)
     servico = settings().servico_usuario_id
 
     try:
@@ -193,24 +214,19 @@ def _transacao_promocao(alerta, alerta_id, ids, hashes, servico) -> int:
         return incidente_id
 
 
-def _pos_commit(alerta_oid: ObjectId, incidente_id: int, ids: list) -> None:
-    m = mongo()
-    m.alertas.update_one({"_id": alerta_oid},
-                         {"$set": {"status": "PROMOVIDO", "incidente_id": incidente_id}})
-    if ids:  # evidência sai do TTL de 180 dias
-        m.eventos.update_many({"_id": {"$in": ids}, "preservado": False},
-                              {"$set": {"preservado": True}})
+def _pos_commit(alerta_oid, incidente_id: int, ids: list) -> None:
+    mongo().alertas.update_one({"_id": alerta_oid},
+                               {"$set": {"status": "PROMOVIDO", "incidente_id": incidente_id}})
 
 
 # ---------------------------------------------------------------------------
 # Reconciliação (idempotente): conserta o que ficou pela metade
 # ---------------------------------------------------------------------------
 def reconciliar(agora: datetime | None = None) -> dict:
+    """Alertas NOVO há mais de 2 min: promove (ou só conclui o pós-commit, se o MySQL já tem)."""
     agora = agora or datetime.now(timezone.utc)
     m = mongo()
-    resultado = {"promovidos": 0, "alertas_corrigidos": 0, "eventos_preservados": 0}
-
-    # 1) Alertas NOVO há mais de 2 min: promove (ou só conclui o pós-commit, se o MySQL já tem)
+    resultado = {"promovidos": 0, "alertas_corrigidos": 0}
     for alerta in m.alertas.find({"status": "NOVO", "criado_em": {"$lt": agora - timedelta(minutes=2)}}):
         with mysql().connect() as c:
             ja = c.execute(text("SELECT id FROM incidentes WHERE alerta_origem_id = :a"),
@@ -220,14 +236,4 @@ def reconciliar(agora: datetime | None = None) -> dict:
             resultado["alertas_corrigidos" if ja else "promovidos"] += 1
         except Exception:
             log.exception("reconciliação: alerta %s continua pendente", alerta["_id"])
-
-    # 2) Toda evidência anexada nas últimas 24 h precisa estar fora do TTL
-    with mysql().connect() as c:
-        ids = c.execute(text("""
-            SELECT evento_id FROM incidente_evidencia
-             WHERE anexada_em >= UTC_TIMESTAMP() - INTERVAL 1 DAY""")).scalars().all()
-    if ids:
-        r = m.eventos.update_many({"_id": {"$in": [ObjectId(i) for i in ids]}, "preservado": False},
-                                  {"$set": {"preservado": True}})
-        resultado["eventos_preservados"] = r.modified_count
     return resultado

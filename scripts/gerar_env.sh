@@ -12,9 +12,12 @@ aleatorio() { openssl rand -hex "$1"; }
 segredos() {
   cat <<FIM
 MYSQL_ROOT_PASSWORD $(aleatorio 24)
-MYSQL_APP_PASSWORD $(aleatorio 24)
+MYSQL_API_PASSWORD $(aleatorio 24)
+MYSQL_MOTOR_PASSWORD $(aleatorio 24)
+MYSQL_ADMIN_PASSWORD $(aleatorio 24)
 MONGO_ROOT_PASSWORD $(aleatorio 24)
-MONGO_APP_PASSWORD $(aleatorio 24)
+MONGO_API_PASSWORD $(aleatorio 24)
+MONGO_MOTOR_PASSWORD $(aleatorio 24)
 INGEST_API_KEY $(aleatorio 32)
 JWT_SECRET $(aleatorio 32)
 FIM

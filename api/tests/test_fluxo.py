@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
+from app.dominio import hash_evento
+
 pytestmark = pytest.mark.bancos
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -65,7 +67,7 @@ def test_ingestao_exige_chave_e_organizacao(ambiente):
     assert r.status_code == 422
 
 
-def test_fluxo_completo(ambiente):
+def test_fluxo_completo(ambiente, como_motor):
     from app import motor
 
     cliente, m = ambiente
@@ -74,20 +76,21 @@ def test_fluxo_completo(ambiente):
     r = cliente.post("/api/eventos", json={"eventos": eventos}, headers={"X-API-Key": CHAVE})
     assert r.status_code == 201 and r.json()["recebidos"] == 45
 
-    # Ingestão: hash calculado e ativo resolvido pelo IP de destino
+    # Ingestão: hash do evento inteiro e ativo resolvido pelo IP de destino
     doc = m.eventos.find_one({"dados.evento_id": 4624})
-    assert doc["ativo_id"] == 42 and len(doc["hash_bruto"]) == 64 and doc["preservado"] is False
+    assert doc["ativo_id"] == 42 and doc["hash_evento"] == hash_evento(doc)
 
-    # Correlação: 1 alerta (o ruído da funcionária não dispara) e deduplicação no 2º ciclo
-    novos = motor.correlacionar()
-    assert len(novos) == 1
-    assert motor.correlacionar() == []
+    # Correlação (com a conta do motor): 1 alerta, o ruído da funcionária não dispara, e deduplicação
+    with como_motor():
+        novos = motor.correlacionar()
+        assert len(novos) == 1
+        assert motor.correlacionar() == []
     alerta = m.alertas.find_one({"_id": novos[0]})
     assert alerta["severidade"] == "CRITICA"            # sucesso + IP em IoC (semeado pelo 01_init.js)
     assert alerta["status"] == "PROMOVIDO"
     assert alerta["resumo"]["falhas"] == 37 and alerta["resumo"]["sucessos"] == 1
 
-    # Promoção: incidente com prazos do SLA, 38 evidências, eventos fora do TTL
+    # Promoção: incidente com prazos do SLA e 38 evidências, copiadas para a coleção só de acréscimo
     with motor.mysql().connect() as c:
         inc = c.execute(text("SELECT * FROM incidentes WHERE alerta_origem_id = :a"),
                         {"a": str(alerta["_id"])}).first()
@@ -96,7 +99,7 @@ def test_fluxo_completo(ambiente):
     assert inc.severidade == "CRITICA" and inc.status == "ABERTO"
     assert (inc.prazo_resolucao - inc.aberto_em) == timedelta(minutes=240)
     assert n_evid == 38
-    assert m.eventos.count_documents({"preservado": True}) == 38
+    assert m.evidencias.count_documents({}) == 38
 
     # Dashboard: fila, detalhe, integridade, vulnerabilidade cruzada
     h = _login(cliente, "analista2@iosephus.local")
@@ -108,11 +111,17 @@ def test_fluxo_completo(ambiente):
     assert d["alerta"]["enriquecimento"]["tags"] == ["rdp-bruteforce", "botnet"]
     assert d["incidente"]["aberto_em"].endswith("Z") or "+00:00" in d["incidente"]["aberto_em"]
 
-    # Adulteração do log bruto no MongoDB (por quem tem acesso ao banco) é detectada pelo hash no MySQL
-    m.eventos.update_one({"_id": doc["_id"]}, {"$set": {"bruto": doc["bruto"].replace("10", "11")}})
+    # Quem tem root no MongoDB e altera a evidência é denunciado pelo hash guardado no MySQL: tanto no
+    # log bruto quanto no que o analista lê (achado C2: antes, trocar o IP não quebrava o selo)
+    for campo, valor in (("evento.bruto", doc["bruto"].replace("10", "11")),
+                         ("evento.rede.ip_origem", "198.51.100.77")):
+        original = m.evidencias.find_one({"evento_id": doc["_id"]})["evento"]
+        m.evidencias.update_one({"evento_id": doc["_id"]}, {"$set": {campo: valor}})
+        d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
+        assert [e["integridade"] for e in d["evidencias"]].count("ADULTERADA") == 1, campo
+        m.evidencias.update_one({"evento_id": doc["_id"]}, {"$set": {"evento": original}})
     d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
-    assert [e["integridade"] for e in d["evidencias"]].count("ADULTERADA") == 1
-    m.eventos.update_one({"_id": doc["_id"]}, {"$set": {"bruto": doc["bruto"]}})
+    assert {e["integridade"] for e in d["evidencias"]} == {"INTEGRA"}
 
     # Assumir: concorrência otimista (o segundo leva 409)
     h3 = _login(cliente, "analista3@iosephus.local")
@@ -137,7 +146,7 @@ def test_fluxo_completo(ambiente):
     assert cliente.post(f"/api/incidentes/{inc.id}/assumir", headers=hg).status_code == 403
 
 
-def test_reconciliacao(ambiente):
+def test_reconciliacao(ambiente, como_motor):
     from app import motor
 
     _, m = ambiente
@@ -146,13 +155,13 @@ def test_reconciliacao(ambiente):
     m.alertas.update_one({"_id": alerta["_id"]},
                          {"$set": {"status": "NOVO", "incidente_id": None,
                                    "criado_em": datetime.now(timezone.utc) - timedelta(minutes=5)}})
-    m.eventos.update_many({}, {"$set": {"preservado": False}})
-    r = motor.reconciliar()
-    assert r["alertas_corrigidos"] == 1 and r["promovidos"] == 0
-    assert m.alertas.find_one({"_id": alerta["_id"]})["status"] == "PROMOVIDO"
-    assert m.eventos.count_documents({"preservado": True}) == 38
-    # Idempotente: rodar de novo não muda nada
-    assert motor.reconciliar() == {"promovidos": 0, "alertas_corrigidos": 0, "eventos_preservados": 0}
+    with como_motor():
+        r = motor.reconciliar()
+        assert r == {"promovidos": 0, "alertas_corrigidos": 1}
+        assert m.alertas.find_one({"_id": alerta["_id"]})["status"] == "PROMOVIDO"
+        assert m.evidencias.count_documents({}) == 38   # a cópia repetida esbarrou no índice único
+        # Idempotente: rodar de novo não muda nada
+        assert motor.reconciliar() == {"promovidos": 0, "alertas_corrigidos": 0}
 
     # Caso 2: cliente sem SLA para a severidade -> alerta fica SEM_SLA, nenhum incidente nasce
     novo = dict(alerta)
@@ -160,7 +169,8 @@ def test_reconciliacao(ambiente):
     novo.update(organizacao_id=1, status="NOVO", ativo_id=None,
                 criado_em=datetime.now(timezone.utc) - timedelta(minutes=5))
     oid = m.alertas.insert_one(novo).inserted_id
-    motor.reconciliar()
+    with como_motor():
+        motor.reconciliar()
     assert m.alertas.find_one({"_id": oid})["status"] == "SEM_SLA"
 
 

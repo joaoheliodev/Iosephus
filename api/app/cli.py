@@ -1,8 +1,8 @@
-"""Comandos de administração.
+"""Comandos de administração. Cada um roda no container com a conta certa para ele:
 
-  python -m app.cli definir-senha analista2@iosephus.local
-  python -m app.cli correlacionar      # roda um ciclo do motor agora
-  python -m app.cli reconciliar
+  docker compose run --rm admin definir-senha analista2@iosephus.local
+  docker compose exec motor python -m app.cli correlacionar      # roda um ciclo do motor agora
+  docker compose exec motor python -m app.cli reconciliar
 """
 import getpass
 import sys
@@ -10,10 +10,11 @@ import sys
 from sqlalchemy import text
 
 from .auth import gerar_hash
-from .db import mysql
+from .db import mysql, verificar_schema
 
 
 def definir_senha(email: str) -> None:
+    verificar_schema(mongo_tambem=False)
     senha = getpass.getpass("Nova senha: ")
     if len(senha) < 12:
         sys.exit("Use pelo menos 12 caracteres.")

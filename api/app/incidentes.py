@@ -87,11 +87,11 @@ def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"
               FROM incidente_historico h JOIN usuarios u ON u.id = h.usuario_id
              WHERE h.incidente_id = :i ORDER BY h.id"""), {"i": incidente_id}).all()]
 
-    # Ponte MySQL -> MongoDB: ObjectId + hash; nunca FK
+    # Ponte MySQL -> MongoDB: ObjectId + hash; nunca FK. A integridade é conferida na cópia da evidência
+    # (só acréscimo), recalculando o hash do evento inteiro: IP, horário e usuário também ficam selados.
     m = mongo()
-    docs = {str(d["_id"]): d for d in m.eventos.find(
-        {"_id": {"$in": [ObjectId(e.evento_id) for e in evidencias]}},
-        {"ocorrido_em": 1, "fonte": 1, "rede": 1, "dados": 1, "bruto": 1})}
+    docs = {str(d["evento_id"]): d["evento"] for d in m.evidencias.find(
+        {"evento_id": {"$in": [ObjectId(e.evento_id) for e in evidencias]}}, {"evento_id": 1, "evento": 1})}
     linha_do_tempo = []
     for e in evidencias:
         d = docs.get(e.evento_id)

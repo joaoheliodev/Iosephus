@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     mysql_url: str
-    mongo_url: str
+    mongo_url: str = ""          # a CLI de administração não usa o MongoDB
     mongo_db: str = "iosephus"
 
     # Segredos da API. O motor e a CLI não os recebem, então aqui podem vir vazios; a API não sobe sem

@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from . import auth, incidentes, ingestao
 from .config import settings
-from .db import mongo, mysql, utc
+from .db import mongo, mysql, utc, verificar_schema
 from .limites import LimiteDeCorpo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -24,6 +24,7 @@ async def ciclo_de_vida(app: FastAPI):
     # Segredo vazio ou curto derruba a subida aqui, não na primeira requisição. O motor roda em outro
     # processo (python -m app.worker): esta API só atende requisições.
     settings().exigir_segredos_da_api()
+    verificar_schema()
     yield
 
 

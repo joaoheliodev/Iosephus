@@ -43,28 +43,29 @@ def test_lider_que_morre_solta_a_trava(dois_motores, mysql_root):
     assert not a.garantir()        # o antigo líder percebe que perdeu e não roda ciclo
 
 
-def test_ciclo_do_lider_registra_batimento(mongo_root, tmp_path, monkeypatch, cliente_api):
+def test_ciclo_do_lider_registra_batimento(mongo_root, tmp_path, monkeypatch, como_motor, cliente_api):
     from app import worker
 
     monkeypatch.setattr(worker, "ARQUIVO_VIVO", tmp_path / "vivo")
     antes = datetime.now(timezone.utc)
     parar = threading.Event()
-    laco = threading.Thread(target=worker.executar, args=(parar,), daemon=True)
-    laco.start()
-    try:
-        for _ in range(100):
-            b = mongo_root.motor_estado.find_one({"_id": "batimento"})
-            if b and b["em"] >= antes:
-                break
-            time.sleep(0.1)
-        assert b and b["em"] >= antes
-        assert worker.saude() == 0
-        estado = cliente_api.get("/api/saude").json()
-        assert estado["motor"]["atrasado"] is False and estado["mysql"] == estado["mongodb"] == "ok"
-    finally:
-        parar.set()
-        laco.join(timeout=10)
+    with como_motor():  # o laço roda com a conta do motor, como no container dele
+        laco = threading.Thread(target=worker.executar, args=(parar,), daemon=True)
+        laco.start()
+        try:
+            for _ in range(100):
+                b = mongo_root.motor_estado.find_one({"_id": "batimento"})
+                if b and b["em"] >= antes:
+                    break
+                time.sleep(0.1)
+            assert b and b["em"] >= antes
+            assert worker.saude() == 0
+        finally:
+            parar.set()
+            laco.join(timeout=10)
     assert not laco.is_alive()
+    estado = cliente_api.get("/api/saude").json()   # e a API, com a conta dela, enxerga o batimento
+    assert estado["motor"]["atrasado"] is False and estado["mysql"] == estado["mongodb"] == "ok"
 
 
 def test_saude_do_worker_sem_laco(tmp_path, monkeypatch):

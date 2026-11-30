@@ -10,10 +10,24 @@ from sqlalchemy import bindparam, text
 
 from .auth import chave_coletor
 from .db import mongo, mysql
-from .dominio import sha256
+from .dominio import em_milissegundos, hash_evento
 
 router = APIRouter(prefix="/api", tags=["ingestão"])
 MAX_ID = 4_294_967_295  # INT UNSIGNED do MySQL
+INT64 = 2 ** 63
+
+
+def _cabe_no_bson(valor) -> bool:
+    """O BSON guarda inteiros de até 64 bits: um maior derrubaria a gravação com erro 500."""
+    if isinstance(valor, bool):
+        return True
+    if isinstance(valor, int):
+        return -INT64 <= valor < INT64
+    if isinstance(valor, dict):
+        return all(_cabe_no_bson(v) for v in valor.values())
+    if isinstance(valor, list):
+        return all(_cabe_no_bson(v) for v in valor)
+    return True
 
 
 class Fonte(BaseModel):
@@ -54,7 +68,14 @@ class EventoIn(BaseModel):
     @field_validator("ocorrido_em")
     @classmethod
     def em_utc(cls, v: datetime) -> datetime:
-        return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+        return em_milissegundos(v)
+
+    @field_validator("dados")
+    @classmethod
+    def numeros_que_cabem(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if not _cabe_no_bson(v):
+            raise ValueError("número inteiro fora do intervalo de 64 bits")
+        return v
 
 
 class Lote(BaseModel):
@@ -100,7 +121,7 @@ def receber(lote: Lote, org_da_chave: int | None = Depends(chave_coletor)):
         raise HTTPException(422, f"Ativo inexistente na organização do evento: {alheios}")
 
     ativos = _resolver_ativos(lote.eventos)
-    agora = datetime.now(timezone.utc)
+    agora = em_milissegundos(datetime.now(timezone.utc))
     documentos = []
     for e in lote.eventos:
         ativo_id = e.ativo_id
@@ -116,9 +137,8 @@ def receber(lote: Lote, org_da_chave: int | None = Depends(chave_coletor)):
             "rede": e.rede.model_dump(exclude_none=True) if e.rede else None,
             "dados": json.loads(json.dumps(e.dados)),  # garante JSON puro
             "bruto": e.bruto,
-            "hash_bruto": sha256(e.bruto),
-            "preservado": False,                      # vira True quando vira evidência
         }
+        doc["hash_evento"] = hash_evento(doc)         # base da cadeia de custódia: cobre o evento inteiro
         documentos.append(doc)
     resultado = mongo().eventos.insert_many(documentos, ordered=True)
     return {"recebidos": len(resultado.inserted_ids), "ids": [str(i) for i in resultado.inserted_ids]}

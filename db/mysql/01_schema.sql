@@ -160,15 +160,57 @@ CREATE TABLE incidente_evidencia (                -- ponte para o MongoDB
   CHECK (hash_sha256 REGEXP '^[0-9a-f]{64}$')
 );
 
-CREATE TABLE incidente_historico (                -- trilha de auditoria: só inserção
+CREATE TABLE incidente_historico (                -- trilha de auditoria: só inserção, encadeada por hash
   id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   incidente_id    INT UNSIGNED NOT NULL,
   usuario_id      INT UNSIGNED NOT NULL,
   status_anterior ENUM('ABERTO','EM_ANALISE','CONTIDO','ERRADICADO','RECUPERADO','ENCERRADO'),
   status_novo     ENUM('ABERTO','EM_ANALISE','CONTIDO','ERRADICADO','RECUPERADO','ENCERRADO') NOT NULL,
   comentario      TEXT,
-  registrado_em   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  registrado_em   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,  -- quem define é o gatilho, não a aplicação
+  hash_anterior   CHAR(64) NOT NULL DEFAULT '',     -- hash_linha da linha anterior do mesmo incidente
+  hash_linha      CHAR(64) NOT NULL DEFAULT '',     -- SHA-256 desta linha + hash_anterior (app.dominio)
   FOREIGN KEY (incidente_id) REFERENCES incidentes(id),
   FOREIGN KEY (usuario_id)   REFERENCES usuarios(id)
 );
 
+CREATE TABLE schema_versao (                      -- a API e o motor recusam subir num banco de outra versão
+  versao      SMALLINT UNSIGNED PRIMARY KEY,
+  aplicada_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO schema_versao (versao) VALUES (2);
+
+-- D. Regras que valem para qualquer conta, até para quem escreve SQL direto no banco -----------------
+DELIMITER //
+
+-- Encadeia o histórico: cada linha guarda o hash da anterior do mesmo incidente. Alterar ou apagar uma
+-- linha quebra a cadeia dali em diante (a verificação recalcula fora do banco: app.dominio.historico_integro).
+-- A trava na linha do incidente põe em fila duas inserções simultâneas no mesmo incidente.
+CREATE TRIGGER historico_encadeia BEFORE INSERT ON incidente_historico FOR EACH ROW
+BEGIN
+  DECLARE anterior CHAR(64) DEFAULT NULL;
+  DECLARE trava INT UNSIGNED;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET anterior = NULL;
+  SELECT id INTO trava FROM incidentes WHERE id = NEW.incidente_id FOR UPDATE;
+  SELECT hash_linha INTO anterior FROM incidente_historico
+   WHERE incidente_id = NEW.incidente_id ORDER BY id DESC LIMIT 1;
+  SET NEW.registrado_em = UTC_TIMESTAMP();
+  SET NEW.hash_anterior = COALESCE(anterior, REPEAT('0', 64));
+  SET NEW.hash_linha = SHA2(CONCAT_WS('|', NEW.hash_anterior, NEW.incidente_id, NEW.usuario_id,
+        COALESCE(NEW.status_anterior, ''), NEW.status_novo, HEX(COALESCE(NEW.comentario, '')),
+        DATE_FORMAT(NEW.registrado_em, '%Y-%m-%dT%H:%i:%s')), 256);
+END//
+
+-- A máquina de estados também no banco: o status só avança, e cliente, origem e abertura não mudam
+CREATE TRIGGER incidentes_so_avanca BEFORE UPDATE ON incidentes FOR EACH ROW
+BEGIN
+  IF NEW.organizacao_id <> OLD.organizacao_id OR NEW.aberto_em <> OLD.aberto_em
+     OR NOT (NEW.alerta_origem_id <=> OLD.alerta_origem_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'incidentes: organizacao, origem e abertura sao imutaveis';
+  END IF;
+  IF NEW.status + 0 < OLD.status + 0 THEN          -- ENUM comparado pela posição
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'incidentes: o status so avanca';
+  END IF;
+END//
+
+DELIMITER ;

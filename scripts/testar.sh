@@ -35,9 +35,15 @@ set -a
 . "$ENV_TESTE"
 set +a
 export IOSEPHUS_TESTE_BANCOS=1
-export MYSQL_URL="mysql+pymysql://app_soc:${MYSQL_APP_PASSWORD}@127.0.0.1:${P_MYSQL}/iosephus?charset=utf8mb4"
-export MYSQL_ROOT_URL="mysql+pymysql://root:${MYSQL_ROOT_PASSWORD}@127.0.0.1:${P_MYSQL}/iosephus?charset=utf8mb4"
-export MONGO_URL="mongodb://app_soc:${MONGO_APP_PASSWORD}@127.0.0.1:${P_MONGO}/iosephus?authSource=iosephus"
+# Uma URL por conta: o código da API roda com a conta da API, o do motor com a do motor (conftest.py)
+mysql_url() { echo "mysql+pymysql://$1:$2@127.0.0.1:${P_MYSQL}/iosephus?charset=utf8mb4"; }
+mongo_url() { echo "mongodb://$1:$2@127.0.0.1:${P_MONGO}/iosephus?authSource=iosephus"; }
+export MYSQL_URL; MYSQL_URL=$(mysql_url ios_api "$MYSQL_API_PASSWORD")
+export MYSQL_MOTOR_URL; MYSQL_MOTOR_URL=$(mysql_url ios_motor "$MYSQL_MOTOR_PASSWORD")
+export MYSQL_ADMIN_URL; MYSQL_ADMIN_URL=$(mysql_url ios_admin "$MYSQL_ADMIN_PASSWORD")
+export MYSQL_ROOT_URL; MYSQL_ROOT_URL=$(mysql_url root "$MYSQL_ROOT_PASSWORD")
+export MONGO_URL; MONGO_URL=$(mongo_url ios_api "$MONGO_API_PASSWORD")
+export MONGO_MOTOR_URL; MONGO_MOTOR_URL=$(mongo_url ios_motor "$MONGO_MOTOR_PASSWORD")
 export MONGO_ROOT_URL="mongodb://root:${MONGO_ROOT_PASSWORD}@127.0.0.1:${P_MONGO}/?authSource=admin"
 
 cd "$RAIZ/api"

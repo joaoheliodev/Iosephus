@@ -10,7 +10,10 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?defina no .env}
       MYSQL_DATABASE: iosephus
-      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?defina no .env}
+      # Só para o 02_usuarios.sh criar uma conta por processo, na primeira subida
+      MYSQL_API_PASSWORD: ${MYSQL_API_PASSWORD:?defina no .env}
+      MYSQL_MOTOR_PASSWORD: ${MYSQL_MOTOR_PASSWORD:?defina no .env}
+      MYSQL_ADMIN_PASSWORD: ${MYSQL_ADMIN_PASSWORD:?defina no .env}
     volumes:
       - mysql-dados:/var/lib/mysql
       - ./db/mysql:/docker-entrypoint-initdb.d:ro
@@ -29,7 +32,8 @@ services:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?defina no .env}
       MONGO_INITDB_DATABASE: iosephus
-      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?defina no .env}
+      MONGO_API_PASSWORD: ${MONGO_API_PASSWORD:?defina no .env}
+      MONGO_MOTOR_PASSWORD: ${MONGO_MOTOR_PASSWORD:?defina no .env}
     volumes:
       - mongo-dados:/data/db
       - ./db/mongo:/docker-entrypoint-initdb.d:ro
@@ -46,8 +50,8 @@ services:
       mysql: { condition: service_healthy }
       mongo: { condition: service_healthy }
     environment:
-      MYSQL_URL: mysql+pymysql://app_soc:${MYSQL_APP_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
-      MONGO_URL: mongodb://app_soc:${MONGO_APP_PASSWORD}@mongo:27017/iosephus?authSource=iosephus
+      MYSQL_URL: mysql+pymysql://ios_api:${MYSQL_API_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
+      MONGO_URL: mongodb://ios_api:${MONGO_API_PASSWORD}@mongo:27017/iosephus?authSource=iosephus
       INGEST_API_KEY: ${INGEST_API_KEY:?defina no .env}
       INGEST_API_KEYS: ${INGEST_API_KEYS:-}
       JWT_SECRET: ${JWT_SECRET:?defina no .env}
@@ -65,13 +69,26 @@ services:
       mysql: { condition: service_healthy }
       mongo: { condition: service_healthy }
     environment:
-      MYSQL_URL: mysql+pymysql://app_soc:${MYSQL_APP_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
-      MONGO_URL: mongodb://app_soc:${MONGO_APP_PASSWORD}@mongo:27017/iosephus?authSource=iosephus
+      MYSQL_URL: mysql+pymysql://ios_motor:${MYSQL_MOTOR_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
+      MONGO_URL: mongodb://ios_motor:${MONGO_MOTOR_PASSWORD}@mongo:27017/iosephus?authSource=iosephus
     healthcheck:
       test: ["CMD", "python", "-m", "app.worker", "--saude"]
       interval: 30s
       timeout: 5s
       start_period: 20s
+
+  # CLI de administração, sob demanda: docker compose run --rm admin definir-senha EMAIL
+  # É o único lugar com a conta ios_admin (troca senhas); a API e o motor não a recebem.
+  admin:
+    build: ./api
+    profiles: ["admin"]
+    entrypoint: ["python", "-m", "app.cli"]
+    depends_on:
+      mysql: { condition: service_healthy }
+    environment:
+      MYSQL_URL: mysql+pymysql://ios_admin:${MYSQL_ADMIN_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
+    healthcheck:
+      disable: true
 
 volumes:
   mysql-dados:

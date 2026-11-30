@@ -15,6 +15,9 @@ rm -rf app.anterior
 if [ -d app ]; then mv app app.anterior; fi
 mv app.novo app
 cd app
-docker compose up -d --build --remove-orphans
+# Constrói também a CLI de administração (perfil admin): o docker compose run não reconstrói sozinho,
+# e uma CLI com código velho falharia na conferência de versão do schema
+docker compose --profile admin build
+docker compose up -d --remove-orphans
 docker image prune -f
 echo "iosephus atualizado: $(date -u +%FT%TZ)"

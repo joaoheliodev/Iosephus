@@ -5,6 +5,7 @@ mesmas imagens e scripts de inicialização do docker-compose.yml, exporta as UR
 só os testes de unidade rodam (os outros aparecem como pulados).
 """
 import os
+from contextlib import contextmanager
 
 import pytest
 
@@ -57,13 +58,68 @@ def mysql_root():
     engine.dispose()
 
 
-@pytest.fixture(scope="session")
-def mysql_app():
+def _engine(variavel: str):
     from sqlalchemy import create_engine
 
-    engine = create_engine(os.environ["MYSQL_URL"])
+    engine = create_engine(os.environ[variavel])
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def mysql_app():
+    """A conta da API (ios_api)."""
+    yield from _engine("MYSQL_URL")
+
+
+@pytest.fixture(scope="session")
+def mysql_motor():
+    yield from _engine("MYSQL_MOTOR_URL")
+
+
+@pytest.fixture(scope="session")
+def mysql_admin():
+    yield from _engine("MYSQL_ADMIN_URL")
+
+
+@pytest.fixture(scope="session")
+def mongo_motor():
+    import pymongo
+
+    cliente = pymongo.MongoClient(os.environ["MONGO_MOTOR_URL"], tz_aware=True)
+    yield cliente.get_default_database()
+    cliente.close()
+
+
+@contextmanager
+def _credenciais(mysql_url: str, mongo_url: str | None = None):
+    """Troca as conexões do app.db durante o bloco: o teste roda o código de um processo com a conta dele."""
+    import pymongo
+
+    from app import db
+
+    antes = (db._engine, db._mongo)
+    engine = db.criar_engine(mysql_url)
+    cliente = pymongo.MongoClient(mongo_url, tz_aware=True, serverSelectionTimeoutMS=5000) if mongo_url else None
+    db._engine, db._mongo = engine, (cliente.get_default_database() if cliente else None)
+    try:
+        yield
+    finally:
+        engine.dispose()
+        if cliente:
+            cliente.close()
+        db._engine, db._mongo = antes
+
+
+@pytest.fixture
+def como_motor():
+    """with como_motor(): motor.correlacionar()  # com a conta do motor, como no container dele"""
+    return lambda: _credenciais(os.environ["MYSQL_MOTOR_URL"], os.environ["MONGO_MOTOR_URL"])
+
+
+@pytest.fixture
+def como_admin():
+    return lambda: _credenciais(os.environ["MYSQL_ADMIN_URL"])
 
 
 @pytest.fixture(scope="session")
