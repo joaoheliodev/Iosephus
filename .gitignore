@@ -7,3 +7,5 @@ venv/
 infra/cdk.out/
 infra/.venv/
 node_modules/
+.env.teste
+.env.fumaca

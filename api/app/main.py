@@ -1,17 +1,17 @@
 import logging
-import threading
-import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from . import auth, incidentes, ingestao, motor
+from . import auth, incidentes, ingestao
 from .config import settings
-from .db import mongo, mysql
+from .db import mongo, mysql, utc, verificar_schema
 from .limites import LimiteDeCorpo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -19,35 +19,20 @@ log = logging.getLogger("iosephus")
 ESTATICO = Path(__file__).parent / "static"
 
 
-def _laco_do_motor(parar: threading.Event) -> None:
-    """Correlação a cada 30 s e reconciliação a cada 5 min (uma réplica da API basta no MVP)."""
-    cfg = settings()
-    ultima_reconciliacao = 0.0
-    while not parar.is_set():
-        try:
-            motor.correlacionar()
-            if time.monotonic() - ultima_reconciliacao >= cfg.reconciliacao_intervalo_s:
-                r = motor.reconciliar()
-                ultima_reconciliacao = time.monotonic()
-                if any(r.values()):
-                    log.info("reconciliação: %s", r)
-        except Exception:
-            log.exception("erro no ciclo do motor")
-        parar.wait(cfg.correlacao_intervalo_s)
-
-
 @asynccontextmanager
 async def ciclo_de_vida(app: FastAPI):
-    cfg = settings()  # segredo vazio/curto derruba a subida aqui, não na primeira requisição
-    parar = threading.Event()
-    if cfg.worker_ativo:
-        threading.Thread(target=_laco_do_motor, args=(parar,), daemon=True, name="motor").start()
+    # Segredo vazio ou curto derruba a subida aqui, não na primeira requisição. O motor roda em outro
+    # processo (python -m app.worker): esta API só atende requisições.
+    settings().exigir_segredos_da_api()
+    verificar_schema()
     yield
-    parar.set()
 
 
-app = FastAPI(title="Iosephus SOC", version="0.1.0", lifespan=ciclo_de_vida,
-              docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+# A documentação interativa descreve cada rota e cada campo: só no laboratório, com API_DOCS=true (achado S8)
+_docs = settings().api_docs
+app = FastAPI(title="Iosephus SOC", version="0.2.0", lifespan=ciclo_de_vida,
+              docs_url="/api/docs" if _docs else None, openapi_url="/api/openapi.json" if _docs else None,
+              redoc_url=None)
 app.include_router(auth.router)
 app.include_router(ingestao.router)
 app.include_router(incidentes.router)
@@ -71,8 +56,7 @@ async def cabecalhos_de_seguranca(request: Request, call_next):
     return resposta
 
 
-@app.get("/api/saude", tags=["infra"])
-def saude():
+def _estado_dos_bancos() -> dict:
     estado = {}
     try:
         with mysql().connect() as c:
@@ -86,6 +70,34 @@ def saude():
     except Exception:
         estado["mongodb"] = "erro"
     return estado
+
+
+@app.get("/api/vivo", tags=["infra"])
+def vivo():
+    """O processo responde. Não olha os bancos: diz só se vale a pena reiniciar o processo."""
+    return {"ok": True}
+
+
+@app.get("/api/pronto", tags=["infra"])
+def pronto():
+    """Os dois bancos respondem, então a API pode receber tráfego. 503 se algum cair."""
+    estado = _estado_dos_bancos()
+    return JSONResponse(estado, status_code=200 if set(estado.values()) == {"ok"} else 503)
+
+
+@app.get("/api/saude", tags=["infra"])
+def saude():
+    """Bancos e motor. 503 se um banco cair; um motor parado aparece em "motor", sem derrubar a API."""
+    estado = _estado_dos_bancos()
+    situacao = {"ultimo_ciclo": None, "atrasado": True}
+    if estado["mongodb"] == "ok":
+        batimento = mongo().motor_estado.find_one({"_id": "batimento"})
+        if batimento:
+            idade = (datetime.now(timezone.utc) - utc(batimento["em"])).total_seconds()
+            situacao = {"ultimo_ciclo": utc(batimento["em"]),
+                        "atrasado": idade > 3 * settings().correlacao_intervalo_s}
+    codigo = 200 if estado["mysql"] == estado["mongodb"] == "ok" else 503
+    return JSONResponse(jsonable_encoder(estado | {"motor": situacao}), status_code=codigo)
 
 
 app.mount("/static", StaticFiles(directory=ESTATICO), name="static")

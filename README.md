@@ -4,7 +4,7 @@
 
 **SOC-as-a-Service MVP for small businesses and municipalities**
 
-Ingests security logs, correlates attacks in real time, opens SLA-tracked incidents, and enforces a cryptographic chain of custody for digital evidence.
+Ingests security logs, correlates attacks, opens SLA-tracked incidents, and enforces a cryptographic chain of custody for digital evidence.
 
 🌐 **English** · [Português (Brasil)](./README.pt-BR.md)
 
@@ -24,72 +24,102 @@ Ingests security logs, correlates attacks in real time, opens SLA-tracked incide
 
 - [Architecture & Core Principle](#architecture--core-principle)
 - [Key Features](#key-features)
+- [Chain of Custody](#chain-of-custody)
 - [Security & Compliance Design](#security--compliance-design)
 - [Quick Start (Local)](#quick-start-local)
 - [Demo Scenario: Vale Verde](#demo-scenario-vale-verde)
+- [Sending Real Logs](#sending-real-logs)
 - [API Overview](#api-overview)
 - [CLI Administration](#cli-administration)
+- [Upgrading from a previous version](#upgrading-from-a-previous-version-atualizar-de-uma-versão-anterior)
 - [Deploying to AWS (CDK)](#deploying-to-aws-cdk)
 - [Testing & CI](#testing--ci)
 - [Project Structure](#project-structure)
 - [Roadmap](#roadmap)
 
+> The code, database schema, logs, and CLI messages are in Portuguese (the project targets Brazilian municipalities). Identifiers are quoted as they appear in the code.
+
 ---
 
 ## Architecture & Core Principle
 
-Iosephus is built around a single polyglot persistence principle:
+Iosephus is built on a clear polyglot persistence principle:
 
-> **MongoDB stores raw facts; MySQL stores decisions.**
-> The two databases are linked exclusively through `ObjectId` + `SHA-256` hash—never cross-database foreign keys.
+> **MongoDB stores the raw fact; MySQL stores the decision.**
+> The two databases are linked exclusively by `ObjectId` + `SHA-256` hash, never by a cross-database foreign key.
 
 ```mermaid
 flowchart LR
-    C["Log Collectors\nWinlogbeat · Syslog · Simulator"] -->|"POST /api/eventos\n(X-API-Key)"| API["FastAPI Ingestion"]
-    API -->|"SHA-256 + Asset lookup"| MONGO[("MongoDB 8.0\neventos · alertas · IoCs")]
-    MONGO -->|"Correlation Engine\nevery 30s"| ENG["Correlate → Enrich → Promote"]
-    ENG -->|"1. ACID Tx COMMIT"| MYSQL[("MySQL 8.4\nincidentes · SLA · ativos\nevidências · auditoria")]
-    ENG -.->|"2. Post-commit:\nPROMOVIDO + preservado=true"| MONGO
-    ENG -.->|"Idempotent reconciliation\nevery 5 min"| MYSQL
-    MYSQL --> DASH["SOC Dashboard\nSLA Queue · Integrity Check"]
-    MONGO -.->|"Live SHA-256 verification"| DASH
+    C["Collectors\nWindows · PostgreSQL · Simulator"] -->|"POST /api/eventos\none key per collector"| API["FastAPI API\naccount ios_api"]
+    API -->|"SHA-256 of the whole event\n+ derived OCSF body"| MONGO[("MongoDB 8.0\neventos (TTL 180 d) · alertas\nevidencias (append-only)")]
+    MOTOR["Engine (worker)\naccount ios_motor\none leader at a time"] -->|"reads the OCSF body\nevery 30 s"| MONGO
+    MOTOR -->|"1. copies the evidence"| MONGO
+    MOTOR -->|"2. COMMIT: incident, SLA,\nObjectId + hash, history"| MYSQL[("MySQL 8.4\nincidents · SLA · assets\nchained history")]
+    ADMIN["Admin CLI\naccount ios_admin"] -->|"passwords, MFA, collector keys"| MYSQL
+    MYSQL --> DASH["SOC Dashboard\npassword + TOTP code"]
+    MONGO -.->|"recomputes hashes\nwhen an incident opens"| DASH
 ```
+
+Three processes share one image: the **API** (ingestion and dashboard), the **engine** (`motor`: correlation, promotion, and reconciliation), and the **admin CLI**, which runs only on demand. Each one connects to the databases with **its own account**, and each account can do only what its process needs:
+
+| Account | MySQL | MongoDB |
+|---|---|---|
+| `ios_api` | Reads reference data; changes only an incident's status, analyst, and timestamps (column-level `GRANT`); appends to the history; opens and revokes sessions | Inserts events; reads alerts and evidence; no `update` on evidence |
+| `ios_motor` | Creates incidents, evidence links, and history; cannot read users | Reads events; creates alerts; **append-only** on `evidencias` |
+| `ios_admin` | Changes passwords and MFA; creates and revokes collectors | No access |
+
+None of them has `DELETE`. If the API is compromised, the attacker cannot reset anyone's password, forge an incident, or delete evidence.
 
 ### Cross-Database Consistency Guarantee
 
-When an alert is promoted to an incident, Iosephus enforces a strict write order:
+When an alert becomes an incident, the engine follows a fixed order:
 
-1. **MySQL Transaction (`COMMIT`)**: Atomically inserts the incident (computing SLA deadlines from `politicas_sla`), links the target asset (`incidente_ativo`), records every evidence `ObjectId` + `SHA-256` (`incidente_evidencia`), and appends the initial audit record (`incidente_historico`).
-2. **MongoDB Post-Commit Update**: Only *after* the MySQL commit succeeds does MongoDB mark the alert `PROMOVIDO` and flip all referenced events to `preservado: true` (exempting them from the 180-day TTL index).
-3. **Idempotent Reconciliation (every 5 min)**: If a crash happens between steps 1 and 2, the reconciliation job repairs any half-completed promotion. A `UNIQUE` constraint on `incidentes.alerta_origem_id` guarantees no alert can ever be promoted twice.
+1. **Evidence copy (MongoDB)**: the alert's events are copied to `evidencias`, a collection with no TTL where not even the engine can modify or delete anything. A unique index per event makes the copy happen once.
+2. **MySQL transaction (`COMMIT`)**: writes the incident with deadlines from `politicas_sla`, the targeted asset, the `ObjectId` + `SHA-256` of each piece of evidence, and the first history entry. The `incidente_alerta` table prevents one alert from producing two incidents, even with two engines running at once.
+3. **Post-commit**: the alert is marked `PROMOVIDO`.
+
+If the process dies between steps, **reconciliation** (every 5 min) finishes the job. Every step can be repeated without duplicating anything.
 
 ---
 
 ## Key Features
 
-- **Log Ingestion (`POST /api/eventos`)**
-  - Authenticated via `X-API-Key` header, accepting batches of 1–1,000 events (`autenticacao`, `firewall`, `ids`, `edr`, `dns`) up to 10 MB per request.
-  - Supports **per-client API keys** via `INGEST_API_KEYS` (`org_id:key,...`), locking each collector to its own organization (`403` on cross-tenant writes). `INGEST_API_KEY` acts as the provider-wide key and must never be handed out to clients.
-  - Validates IP addresses strictly and verifies that any supplied `ativo_id` belongs to the event's organization (`422` otherwise).
-  - Computes `SHA-256` over the untouched raw log (`bruto`) on arrival, resolves `ativo_id` from `(organizacao_id, ip_destino)`, and stores events in MongoDB with `$jsonSchema` validation and a **180-day partial TTL** (`preservado: false`).
+- **Log ingestion (`POST /api/eventos`)**
+  - Each collector has **its own key** (`ios_<id>_<secret>`), created through the CLI and bound to one organization: writing to another returns `403`. The database stores only the key's SHA-256; revocation takes effect within 30 s.
+  - Batches of 1 to 1,000 events, up to 10 MB. With a `lote_id`, **a retry after a timeout never duplicates data**: the same batch and position produce the same `evento_uid`, which is unique in the database.
+  - **Clock check**: the event time must be between 180 days ago and 5 minutes in the future (`422` otherwise). IPs are validated, and an `ativo_id` from another organization is rejected.
+  - Computes the event hash on arrival and **normalizes it to OCSF** (Open Cybersecurity Schema Framework) when the format is known: the engine reads that common body, not each product's log format.
 
-- **Correlation & Threat Enrichment Engine**
-  - Runs every 30 seconds in a background worker (`motor.py`), loading active rules dynamically from MySQL `regras_deteccao`.
-  - Ships with Rule #15 (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): detects RDP brute-force (≥20 Windows Event `4625` failures) followed by a successful logon (`4624`) from the same IP against the same asset within a 10-minute window.
-  - Deduplicates alerts inside the rule window and enriches them against MongoDB `indicadores_ameaca` (IoCs), escalating severity to `CRITICA` on known malicious IPs.
-  - Caps evidence references per alert at 100 events to stay safely within MongoDB's 16 MB document limit.
+- **Correlation engine (`motor` process)**
+  - Runs as its own process. Several can run: a MySQL lock (`GET_LOCK`) ensures **only one** runs the cycles, and a standby takes over within 30 s if the leader dies. `/api/saude` shows the last cycle.
+  - Fetches by **arrival time** (with a checkpoint and a 2-minute overlap) but measures the window by **event time**: late, out-of-order, or resent logs are still detected.
+  - **Rule 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 or more failed logins followed by a successful one, from the same IP against the same asset, within 10 minutes. Because it reads the OCSF body (Authentication class 3002), the same rule catches **RDP on Windows** (events 4625/4624) and **wrong passwords on PostgreSQL**.
+  - Atomic deduplication (one unique key per attack and window); repeated attacks on the same target are grouped **into the incident that is already open**. A faulty rule is isolated and doesn't stop the others.
+  - Enriches alerts with `indicadores_ameaca` (IoCs): a known malicious IP raises severity to `CRITICA`.
 
-- **Incident Management & SLA Enforcement**
-  - Refuses to open an incident if the client lacks an SLA policy for that severity (marks the alert `SEM_SLA` instead of creating untracked work).
-  - Cross-references attacked assets against open high/critical vulnerabilities (`ativo_vulnerabilidade` + `vulnerabilidades` with CVSS-derived severity).
-  - Follows a strictly forward-only **NIST SP 800-61** lifecycle:
-    `ABERTO` → `EM_ANALISE` → `CONTIDO` → `ERRADICADO` → `RECUPERADO` → `ENCERRADO`.
-  - Uses optimistic concurrency on incident claiming (`POST /api/incidentes/{id}/assumir`), returning `409 Conflict` if two analysts claim the same ticket simultaneously.
+- **Incident & SLA management**
+  - Response and resolution deadlines come from the customer's policy; without one, from the provider's policy, with a note in the history. The alert is held (`SEM_SLA`) only if neither exists.
+  - Cross-references the targeted asset with open high or critical vulnerabilities.
+  - Forward-only **NIST SP 800-61** lifecycle: `ABERTO` → `EM_ANALISE` → `CONTIDO` → `ERRADICADO` → `RECUPERADO` → `ENCERRADO`. A MySQL trigger enforces it even against the database root account.
+  - "Claim" uses optimistic concurrency: if two analysts click at once, the second gets `409`.
 
-- **SOC Dashboard (Zero-Dependency Frontend)**
-  - Pure HTML, CSS, and vanilla JS with auto-refresh every 30 seconds and real-time KPIs (*Open*, *Critical*, *Unassigned*, *SLA Breached*).
-  - Queue sorted by SLA resolution deadline.
-  - Live evidence integrity verification on every incident view: recomputes `SHA-256(bruto)` from MongoDB and flags each event as `INTEGRA`, `ADULTERADA` (tampered), or `AUSENTE` (missing).
+- **SOC dashboard (plain HTML, CSS, and JavaScript)**
+  - Two-step login: password, then the 6-digit code from an authenticator app.
+  - Queue sorted by SLA deadline and KPIs (*Open*, *Critical*, *Unassigned*, *SLA breached*), refreshed every 30 s.
+  - Opening an incident checks every piece of evidence (`INTEGRA`, `ADULTERADA`, or `AUSENTE`) and the history chain (`CADEIA ÍNTEGRA` or `CADEIA QUEBRADA`).
+  - Tokens last 30 min and renew automatically while the dashboard is open, up to an 8-hour ceiling. **Logging out revokes the session on the server.**
+
+---
+
+## Chain of Custody
+
+"Chain of custody" means being able to prove that the evidence shown today is the same evidence that arrived. Iosephus does this in three layers:
+
+1. **Event seal.** On arrival, the API computes the SHA-256 of a canonical form of the **whole event**: organization, collector, batch, asset, source, timestamps, severity, network, data, and the raw log (`app/dominio.py`, `CAMPOS_DO_HASH`). Sealing only the raw log would not be enough: someone could change the source IP the analyst reads without breaking anything. The OCSF body is left out on purpose; if a parser improves, the body can be rebuilt without invalidating the seal.
+2. **Evidence copy.** On promotion, the event is copied to `evidencias`, and MySQL stores the `ObjectId` and the hash. When an incident is opened, the dashboard recomputes the copy's hash and compares it with MySQL. Changing the copy in MongoDB, even as root, shows up as `ADULTERADA`.
+3. **Chained history.** A MySQL trigger (`historico_encadeia`) stores, in each audit row, the hash of the previous row and its own hash, like links in a chain. Rewriting or deleting a row in the middle breaks the chain, and the dashboard shows `CADEIA QUEBRADA`.
+
+**Not covered yet:** someone with root on **both** databases can recompute every hash and rewrite the whole chain, or delete the latest rows. The answer is anchoring the chain outside the server, with checkpoints signed by AWS KMS and copies in S3 Object Lock. That is Phase 3 of the [evolution plan](docs/auditoria-e-evolucao.md) (in Portuguese).
 
 ---
 
@@ -97,57 +127,73 @@ When an alert is promoted to an incident, Iosephus enforces a strict write order
 
 | Layer | Implementation |
 |---|---|
-| **Fail-Closed Secrets** | The API refuses to start if `JWT_SECRET` or `INGEST_API_KEY` (or any per-client key in `INGEST_API_KEYS`) is empty or shorter than **32 characters** (`hide_input_in_errors=True` keeps secrets out of logs). |
-| **Authentication & Brute-Force Protection** | Argon2id password hashing with constant-time dummy verification (including on locked `"!"` accounts to prevent enumeration); login rate limiting (**5 failures/IP+email**, **20 failures/IP** per 15 min → `429` + `Retry-After`); concurrency cap of **4 simultaneous Argon2 verifications** (`503`) to prevent RAM exhaustion; HS256 JWT (8 h expiry); `SERVICO` accounts blocked from dashboard login. |
-| **RBAC & Multi-Tenancy** | 5 roles (`ADMIN`, `ANALISTA_N1`, `ANALISTA_N2`, `GESTOR_CLIENTE`, `SERVICO`) with granular permissions. Per-client collector keys (`INGEST_API_KEYS`) and `ativo_id` ownership checks enforce tenant boundaries on ingestion; cross-tenant incident lookups return `404`. |
-| **Dual-Database Immutability** | Both databases enforce append-only custody at the database privilege layer: MySQL `app_soc` only has `SELECT` + `INSERT` on `incidente_evidencia` and `incidente_historico`, and MongoDB `app_soc` uses the custom `iosephus_app` role (`find`/`insert`/`update` only—no `delete` or `drop`). Even a compromised API cannot erase evidence. |
-| **Web & Request Hardening** | ASGI body-size limiter (`413` above 64 KB globally, 10 MB on `/api/eventos`, including chunked requests); DOM rendered solely via `textContent` (never `innerHTML`); strict `Content-Security-Policy` evaluated on `request.scope["path"]`; `Cache-Control: no-store` on `/api/*`; `X-Frame-Options: DENY`; `X-Content-Type-Options: nosniff`; `Referrer-Policy: no-referrer`. |
-| **Container & Infra Hardening** | API runs as non-root (`uid 10001`); MySQL/MongoDB publish no host ports; MySQL healthcheck passes credentials via `MYSQL_PWD` (never CLI args); CDK verifies SHA-256 checksums for Docker Compose/Buildx binaries and writes `.env` atomically with `install -m 600`. |
-| **LGPD / Regulatory Readiness** | Schema includes `pequeno_porte_lgpd` (double ANPD notification windows), `ciencia_dados_pessoais_em`, `comunicado_anpd_em`, alphanumeric `CHAR(14)` CNPJ support, and `mfa_habilitado` (not yet enforced on login). |
+| **Fail-closed secrets** | The API refuses to start without `JWT_SECRET` (32+ characters) and `MFA_CHAVE` (a valid Fernet key). The API and the engine check the schema version at startup and refuse a database from another version. `hide_input_in_errors=True` keeps secrets out of logs. |
+| **Login** | **Argon2id** passwords, verified against a dummy hash in constant time (including accounts without a password); **TOTP second factor** (RFC 6238), required by default, with the secret encrypted in the database (Fernet) and each code accepted only once; at most 4 concurrent Argon2 checks (`503`) against RAM exhaustion; `SERVICO` accounts blocked from the dashboard. |
+| **Rate limiting** | 5 failures per IP + email and 20 per public IP in 15 min (`429` + `Retry-After`); 5 wrong TOTP codes per account. Counters live in MongoDB, so they hold **across processes and restarts**. IPv6 is grouped by /64. `X-Forwarded-For` is trusted only from `FORWARDED_ALLOW_IPS`. |
+| **Revocable sessions** | Each token points to a row in `sessoes` (`jti`) and carries `aud`, `iss`, and the account version. Logging out revokes the session; changing the password, changing MFA, or `sessoes-encerrar` kills **all** of the account's sessions. |
+| **Collectors** | One key per collector, only the hash stored, constant-time comparison, optional expiry, last-use tracking, and a limit of 600 requests/min per collector. |
+| **RBAC & multi-tenancy** | 5 roles (`ADMIN`, `ANALISTA_N1`, `ANALISTA_N2`, `GESTOR_CLIENTE`, `SERVICO`) with granular permissions. Collectors bound to an organization and `ativo_id` ownership checks; another customer's incident returns `404`. |
+| **Least privilege** | One account per process in each database (table above), column-level `GRANT`s, custom MongoDB roles, no `DELETE`. Triggers prevent moving an incident's status backward or changing its customer or opening time. |
+| **Web hardening** | Body size limit (`413` above 64 KB, or 10 MB on `/api/eventos`, chunked bodies included); rendering only through `textContent`; `Content-Security-Policy`; `Cache-Control: no-store` on `/api/*`; `X-Frame-Options: DENY`; `nosniff`; `Referrer-Policy: no-referrer`; `/api/docs` off by default. |
+| **Containers & infra** | Processes run as non-root (`uid 10001`); databases expose no host ports; real healthchecks (`/api/pronto` queries the databases; the engine publishes a heartbeat). On AWS: pinned AMI, termination protection, daily backups, VPC Flow Logs, and least-privilege IAM (see [Deploying to AWS](#deploying-to-aws-cdk)). |
+| **LGPD readiness** | The schema models `pequeno_porte_lgpd` (doubled deadlines from Brazil's data protection authority, ANPD), `ciencia_dados_pessoais_em`, `comunicado_anpd_em`, and alphanumeric CNPJ (`CHAR(14)`). |
 
 ---
 
 ## Quick Start (Local)
 
-**Prerequisites:** Docker with the Compose plugin and Python 3.9+.
+**Prerequisites:** Docker with the Compose plugin, and Python 3.9+ for the simulator.
 
 ```bash
-# 1. Generate random 64-char hex secrets (.env with restricted permissions)
+# 1. Random secrets (.env readable only by you)
 ./scripts/gerar_env.sh > .env && chmod 600 .env
 
-# 2. Start MySQL 8.4, MongoDB 8.0, and the FastAPI app (auto-initializes schemas & demo seed)
-docker compose up -d --build
+# 2. Build the images (API, engine, and admin CLI) and start everything.
+#    On first start, the databases create the schema, accounts, and demo data.
+docker compose --profile admin build
+docker compose up -d --wait
 
-# 3. Set a password for a demo analyst (minimum 12 characters)
-docker compose exec api python -m app.cli definir-senha analista2@iosephus.local
+# 3. Password for a demo analyst (at least 12 characters)
+docker compose run --rm admin definir-senha analista2@iosephus.local
 
-# 4. Run the Vale Verde attack simulation
-INGEST_API_KEY=$(grep INGEST_API_KEY .env | cut -d= -f2) python3 scripts/simular_ataque.py
+# 4. Second factor: shows the secret only once
+docker compose run --rm admin mfa-ativar analista2@iosephus.local
+
+# 5. Key for a Vale Verde City Hall collector (organization 7), then the simulated attack.
+#    -T disables the interactive terminal so the key comes out clean in $(...)
+export COLETOR_CHAVE=$(docker compose run --rm -T admin coletor-criar 7 simulador)
+python3 scripts/simular_ataque.py
 ```
 
-Open **http://127.0.0.1:8000** and sign in as `analista2@iosephus.local`. The incident appears within 30 seconds. Interactive OpenAPI documentation is available at **http://127.0.0.1:8000/api/docs**.
+In step 4, open your authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password...), choose **enter a setup key manually**, and type the secret shown. If you prefer a QR code, the first line (`otpauth://...`) turns into one with any generator, for example `qrencode -t ansiutf8 'otpauth://...'`.
+
+Open **http://127.0.0.1:8000**, sign in as `analista2@iosephus.local`, and enter the code from the app. The incident appears within 30 seconds.
+
+> **No authenticator app at hand?** For a local demo only: add `MFA_OBRIGATORIO=false` to `.env` and run `docker compose up -d` again. Login then asks only for the password, but accounts that already enrolled MFA still need the code.
+
+The interactive API docs are off by default. To turn them on in a lab, add `API_DOCS=true` to `.env` and open **http://127.0.0.1:8000/api/docs**.
 
 ### Demo Users
 
-All seeded accounts start **locked** (`senha_hash = '!'`) until you set a password via the CLI:
+All accounts start **without a valid password** (`senha_hash = '!'`) until one is set through the CLI. With MFA required, they also need `mfa-ativar` before the first login.
 
 | Email | Role | Permissions |
 |---|---|---|
-| `admin@iosephus.local` | `ADMIN` | Full access (manage users, rules, incidents) |
-| `analista2@iosephus.local`, `analista3@iosephus.local` | `ANALISTA_N2` | Claim incidents, advance status, attach evidence, edit rules |
-| `ti@valeverde.example` | `GESTOR_CLIENTE` | Read-only view scoped to *Prefeitura de Vale Verde* |
-| `motor@iosephus.local` | `SERVICO` | Internal automation account (dashboard login blocked) |
+| `admin@iosephus.local` | `ADMIN` | Everything (manage users, rules, and incidents) |
+| `analista2@iosephus.local`, `analista3@iosephus.local` | `ANALISTA_N2` | Claim, change status, attach evidence, and edit rules |
+| `ti@valeverde.example` | `GESTOR_CLIENTE` | View only the *Prefeitura de Vale Verde* incidents |
+| `motor@iosephus.local` | `SERVICO` | Internal automation account (blocked from the dashboard) |
 
 ### Database Shell & Reset
 
 ```bash
-# Connect to MySQL (use MYSQL_ROOT_PASSWORD from .env)
+# MySQL as root (password: MYSQL_ROOT_PASSWORD in .env)
 docker compose exec mysql mysql -uroot -p iosephus
 
-# Connect to MongoDB (use MONGO_ROOT_PASSWORD from .env)
+# MongoDB as root (password: MONGO_ROOT_PASSWORD in .env)
 docker compose exec mongo mongosh -u root -p --authenticationDatabase admin iosephus
 
-# Wipe all containers and volumes
+# Remove containers and volumes (all data)
 docker compose down -v
 ```
 
@@ -155,19 +201,48 @@ docker compose down -v
 
 ## Demo Scenario: Vale Verde
 
-Running `scripts/simular_ataque.py` replays a realistic municipal SOC scenario against **Prefeitura de Vale Verde** (`organizacao_id = 7`), sending **45 events** in a single batch:
+`scripts/simular_ataque.py` reproduces an incident at the **Vale Verde City Hall** (`organizacao_id = 7`), sending **45 events** in one batch:
 
-1. **Reconnaissance & Exposure**: Suricata IDS logs an SSH scan (`sid: 2001219`) and pfSense logs an exposed NAT rule (`3389 → SRV-ARQUIVOS`) from attacker IP `203.0.113.45` (RFC 5737 documentation range).
-2. **Brute Force**: 37 failed Windows RDP logons (Event `4625`) against `SRV-ARQUIVOS` (`10.20.0.15`), one every 15 seconds.
-3. **Benign Noise**: 5 mistyped password attempts by employee `joana.silva` from `10.20.0.88` (ignored by the correlation engine).
-4. **Compromise**: 1 successful RDP logon (Event `4624`) by `203.0.113.45` as `administrador`.
+1. **Reconnaissance & exposure**: Suricata IDS logs an SSH scan (`sid: 2001219`), and the pfSense firewall logs traffic through the NAT rule `3389 → SRV-ARQUIVOS` from `203.0.113.45` (RFC 5737 documentation range).
+2. **Brute force**: 37 failed RDP logons on Windows (event `4625`) against `SRV-ARQUIVOS` (`10.20.0.15`), one every 15 seconds.
+3. **Legitimate noise**: 5 wrong passwords from employee `joana.silva` at `10.20.0.88` (ignored by the engine).
+4. **Compromise**: 1 successful RDP logon (event `4624`) by the attacker as `administrador`.
 
 Within 30 seconds, the engine:
-- Correlates the 38 attack events via **Rule #15 (`T1110.001`)** and ignores the employee noise.
-- Matches `203.0.113.45` against the seeded **AbuseIPDB IoC** (`rdp-bruteforce`, `botnet`, confidence 90) and confirms `CRITICA` severity.
-- Promotes the alert to a MySQL incident with **15 min response / 240 min resolution SLA**.
-- Surfaces the open critical vulnerability **CVE-2019-0708 (BlueKeep, CVSS 9.8)** on `SRV-ARQUIVOS` inside the incident detail panel.
-- Preserves all 38 evidence documents in MongoDB (`preservado: true`) with live `SHA-256` integrity verification.
+- Correlates the 38 attack events through **Rule 15 (`T1110.001`)** and discards the noise.
+- Finds `203.0.113.45` in the **AbuseIPDB IoC** (`rdp-bruteforce`, `botnet`, confidence 90) and confirms `CRITICA` severity.
+- Promotes the alert to an incident with a **15-minute response SLA and a 240-minute resolution SLA**.
+- Highlights the open **CVE-2019-0708 (BlueKeep, CVSS 9.8)** on `SRV-ARQUIVOS`.
+- Copies the 38 pieces of evidence to `evidencias`, where the dashboard checks them every time the incident opens.
+
+---
+
+## Sending Real Logs
+
+The `fonte.formato` field selects the parser that translates the log into OCSF:
+
+| `formato` | Source | Becomes (OCSF class) |
+|---|---|---|
+| `windows-security` | XML of Security log events 4624 and 4625 | Authentication `3002` (success or failure) |
+| `postgresql` | RDS/Aurora log lines, or a PostgreSQL server with `log_line_prefix = '%t:%r:%u@%d:[%p]:'` and `log_connections = on`; with or without `pgaudit` | `3002` for logins; `6005` for queries and writes; `3005` for `GRANT`/`REVOKE`; `3001` for roles |
+
+A PostgreSQL event, as a collector would send it:
+
+```json
+{
+  "lote_id": "pg-loja-000123",
+  "eventos": [{
+    "organizacao_id": 7,
+    "ocorrido_em": "2026-11-30T00:24:31Z",
+    "fonte": {"tipo": "banco_dados", "produto": "PostgreSQL 17", "formato": "postgresql"},
+    "bruto": "2026-11-30 00:24:31 UTC:172.19.0.3(44588):postgres@loja:[89]:FATAL:  password authentication failed for user \"postgres\""
+  }]
+}
+```
+
+The response says how many events were stored and how many already existed: `{"recebidos": 1, "duplicados": 0, "lote_id": "pg-loja-000123"}`. Lines the parser doesn't recognize (a `DETAIL` line, for example) are stored with just the raw log and don't affect the rules.
+
+Rule 15 was checked against a **real PostgreSQL 17**: 25 wrong passwords followed by the right one, scripted, with all 103 log lines sent unfiltered. That test showed that, with second-precision timestamps, the last failures land in the same second as the successful login; the engine now counts them.
 
 ---
 
@@ -175,103 +250,179 @@ Within 30 seconds, the engine:
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `GET` | `/api/saude` | Public | Health check for MySQL and MongoDB connectivity |
-| `POST` | `/api/auth/login` | Public (rate-limited) | Authenticate with email/password and receive a JWT |
-| `GET` | `/api/auth/eu` | Bearer JWT | Return current user profile and RBAC permissions |
-| `POST` | `/api/eventos` | `X-API-Key` | Ingest a batch of 1–1,000 raw security events (per-client or provider key) |
-| `GET` | `/api/incidentes` | Bearer JWT (`incidente.ler`) | List incidents ordered by SLA deadline (`?abertos=true\|false`) |
-| `GET` | `/api/incidentes/resumo` | Bearer JWT (`incidente.ler`) | Return dashboard KPI counters |
-| `GET` | `/api/incidentes/{id}` | Bearer JWT (`incidente.ler`) | Incident detail, assets, open CVEs, verified evidence, and audit log |
-| `POST` | `/api/incidentes/{id}/assumir` | Bearer JWT (`incidente.alterar_status`) | Claim an open incident (optimistic lock) |
-| `POST` | `/api/incidentes/{id}/status` | Bearer JWT (`incidente.alterar_status`) | Advance NIST status with mandatory audit comment |
+| `GET` | `/api/vivo` | Public | The process answers (so the orchestrator can restart it if it hangs) |
+| `GET` | `/api/pronto` | Public | MySQL and MongoDB answer (`503` otherwise) |
+| `GET` | `/api/saude` | Public | Database status and the engine's last cycle |
+| `POST` | `/api/auth/login` | Public (rate limited) | Checks the password; returns the second-factor `desafio` (or the token, if MFA isn't required) |
+| `POST` | `/api/auth/mfa` | Challenge + code | Checks the TOTP code and opens the session |
+| `POST` | `/api/auth/renovar` | Bearer JWT | New token for the same session, up to the 8-hour ceiling |
+| `POST` | `/api/auth/sair` | Bearer JWT | Revokes the session on the server |
+| `GET` | `/api/auth/eu` | Bearer JWT | Current user's data and permissions |
+| `POST` | `/api/eventos` | `X-API-Key` (collector key) | Batch of 1 to 1,000 events; `lote_id` makes retries safe |
+| `GET` | `/api/incidentes` | Bearer JWT (`incidente.ler`) | Incidents sorted by SLA (`?abertos=true\|false`) |
+| `GET` | `/api/incidentes/resumo` | Bearer JWT (`incidente.ler`) | Dashboard counters |
+| `GET` | `/api/incidentes/{id}` | Bearer JWT (`incidente.ler`) | Details, assets, open CVEs, checked evidence, history, and chain integrity |
+| `POST` | `/api/incidentes/{id}/assumir` | Bearer JWT (`incidente.alterar_status`) | Claims an open incident (optimistic lock) |
+| `POST` | `/api/incidentes/{id}/status` | Bearer JWT (`incidente.alterar_status`) | Moves the NIST status forward with a required comment |
 
 ---
 
 ## CLI Administration
 
-Run inside the API container (`docker compose exec api ...`):
+The CLI runs in the `admin` service, the only one that receives the `ios_admin` account (the one that changes passwords and creates keys):
 
 ```bash
-python -m app.cli definir-senha <email>   # Set or rotate a user's Argon2id password (≥12 chars)
-python -m app.cli correlacionar           # Trigger one correlation & promotion cycle immediately
-python -m app.cli reconciliar             # Trigger one idempotent reconciliation cycle immediately
+docker compose run --rm admin definir-senha EMAIL            # Argon2id, min. 12 characters; kills the account's sessions
+docker compose run --rm admin mfa-ativar EMAIL               # enrolls or replaces the second factor; shows the secret once
+docker compose run --rm admin mfa-desativar EMAIL
+docker compose run --rm admin sessoes-encerrar EMAIL         # kills all open sessions of the account
+docker compose run --rm -T admin coletor-criar ORG NAME [DAYS]   # prints the key once, alone on standard output
+docker compose run --rm admin coletor-revogar ID             # the API rejects the key within 30 s
+docker compose run --rm admin coletor-listar [ORG]           # status and last use of each key
 ```
+
+Engine cycles can also be triggered on demand, from inside the engine container:
+
+```bash
+docker compose exec motor python -m app.cli correlacionar
+docker compose exec motor python -m app.cli reconciliar
+```
+
+---
+
+## Upgrading from a previous version (Atualizar de uma versão anterior)
+
+This version changes the schema of both databases: per-process accounts, the `evidencias` collection, triggers, sessions, and collectors. **Demo data does not migrate.** The API and the engine check the schema version at startup and refuse an old database, with a message that points to this section (by its Portuguese name, *Atualizar de uma versão anterior*).
+
+**On your machine**, recreate the volumes and `.env` (the old file lacks the new variables):
+
+```bash
+docker compose down -v
+./scripts/gerar_env.sh > .env && chmod 600 .env
+docker compose --profile admin build
+docker compose up -d --wait
+```
+
+Then repeat steps 3 to 5 of [Quick Start](#quick-start-local). `INGEST_API_KEY` no longer exists: each collector gets its own key through `coletor-criar`.
+
+**On AWS**, a lab created with the previous version must be recreated. The old instance's update script was written at first boot and doesn't know how to create the new accounts. Delete the stack through CloudFormation, in the region you deployed to (the old stack has no termination protection):
+
+```bash
+aws cloudformation delete-stack --stack-name Iosephus
+aws cloudformation wait stack-delete-complete --stack-name Iosephus
+```
+
+Then deploy as described in [Deploying to AWS](#deploying-to-aws-cdk).
 
 ---
 
 ## Deploying to AWS (CDK)
 
-Everything deploys onto a single ARM64 **`t4g.small`** EC2 instance (2 GB RAM + 2 GB swap) running Docker Compose, defined in Python with AWS CDK v2 (`infra/`).
+The whole stack runs on a single **`t4g.small`** EC2 instance (ARM64, 2 GB RAM + 2 GB swap) with Docker Compose, provisioned by AWS CDK v2 in Python (`infra/`).
 
-- **Zero secrets in Git/CDK**: Code is uploaded as an S3 asset (works with private repos). The instance downloads the package on first boot, verifies SHA-256 checksums for Docker Compose/Buildx binaries, and generates its own `.env` (`install -m 600`).
-- **Closed by default**: Zero inbound ports open to the internet. Access the dashboard and shell via **AWS Systems Manager (SSM) Session Manager** (no SSH, no key pairs, encrypted GP3 disk, IMDSv2 required).
-- **Non-destructive updates**: `user_data_causes_replacement=False` preserves the EC2 instance and Docker volumes across code deployments.
+- **No secrets in Git or CDK**: the code ships as an S3 asset (works with private repositories). The instance downloads the package, verifies the SHA-256 hashes of the Docker Compose and Buildx binaries, and generates its own `.env` (`install -m 600`).
+- **Closed by default**: no port open to the internet. Dashboard and shell go through **AWS Systems Manager (SSM) Session Manager**: no SSH, no `.pem` key, an encrypted GP3 disk, and IMDSv2 required.
+- **Data protection**: the AMI is pinned and `user_data_causes_replacement=False`, so a deploy never replaces the machine; **termination protection** prevents deleting it by mistake; **AWS Backup** backs up the whole instance daily and keeps each backup for 35 days. The backup vault **survives stack deletion** (`-c backup=false` turns backups off).
+- **Network trail**: VPC Flow Logs record every accepted and rejected connection in CloudWatch Logs for 7 days.
+- **Least-privilege IAM**: the instance can read only its own deploy package from the assets bucket.
+- **Checked without an AWS account**: `infra/tests` synthesizes the stack, asserts the properties above, and runs `cdk-nag` (AwsSolutions rules) in CI.
 
 ```bash
 cd infra
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-npx aws-cdk@2 bootstrap                                  # First time per AWS account/region
-npx aws-cdk@2 deploy -c email_alerta=YOU@EMAIL.COM
+# EC2 image (Amazon Linux 2023 ARM64). Pinned on purpose: a different image would replace the machine and its databases.
+AMI=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-arm64 \
+        --query Parameter.Value --output text)
+
+npx aws-cdk@2 bootstrap                                   # first time per account/region only
+npx aws-cdk@2 deploy -c ami_id=$AMI -c email_alerta=YOU@EMAIL
 ```
 
-The stack outputs ready-to-run commands:
+After the first deploy, save the `$AMI` value as `"ami_id"` in `infra/cdk.json` and commit it: later deploys need the same image. Without `ami_id`, CDK refuses to synthesize and explains how to get the value.
+
+The deploy prints ready-to-use operational commands:
 
 | Output | Purpose |
 |---|---|
-| `TunelDashboard` | Port-forwards the dashboard to `http://localhost:8000` over SSM (no public port) |
-| `Terminal` | Interactive shell via SSM Session Manager |
-| `Atualizar` | Pulls the latest S3 code asset after a new `cdk deploy` without losing database volumes |
-| `Ligar` / `Desligar` | Start or stop the EC2 instance to save costs when idle |
+| `TunelDashboard` | Opens the dashboard at `http://localhost:8000` through an SSM tunnel, without exposing a port |
+| `Terminal` | Opens a shell on the instance through SSM Session Manager |
+| `Atualizar` | After a new `cdk deploy`, installs the new code without losing data |
+| `Ligar` / `Desligar` | Start / stop the instance to save money when it's not in use |
 
-> **Note:** `TunelDashboard` and `Terminal` require the AWS [`session-manager-plugin`](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
+> **Note:** `TunelDashboard` and `Terminal` require the [`session-manager-plugin`](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
 
-On first deployment, set an analyst password and issue a per-client collector key via the SSM terminal (do not share the provider `INGEST_API_KEY` with clients):
+On the first deploy, through `Terminal`, set an analyst's password and MFA and create a collector key for each customer:
 
 ```bash
 sudo -i
-cd /opt/iosephus/app && docker compose exec api python -m app.cli definir-senha analista2@iosephus.local
-
-# Issue a collector key locked to organization 7 (Prefeitura de Vale Verde) and reload
-echo "INGEST_API_KEYS=7:$(openssl rand -hex 32)" >> /opt/iosephus/.env
-/opt/iosephus/atualizar.sh
+cd /opt/iosephus/app
+docker compose run --rm admin definir-senha analista2@iosephus.local
+docker compose run --rm admin mfa-ativar analista2@iosephus.local
+docker compose run --rm -T admin coletor-criar 7 agente-srv-arquivos    # give this key to the customer's collector
 ```
 
-To optionally expose HTTP port 80 strictly to your own IP (prefer the SSM tunnel; add a domain + TLS reverse proxy such as Caddy for production exposure):
+To open HTTP port 80 to your IP only (prefer the SSM tunnel; for production, put a domain and TLS in front of the API):
 
 ```bash
-npx aws-cdk@2 deploy -c email_alerta=YOU@EMAIL.COM -c acesso_cidr=$(curl -s https://checkip.amazonaws.com)/32
+npx aws-cdk@2 deploy -c ami_id=$AMI -c email_alerta=YOU@EMAIL -c acesso_cidr=$(curl -s https://checkip.amazonaws.com)/32
 ```
+
+### Removing the lab
+
+Termination protection also blocks `cdk destroy`. Turn it off first, deliberately:
+
+```bash
+aws ec2 modify-instance-attribute --instance-id INSTANCE-ID --no-disable-api-termination   # InstanciaId deploy output
+npx aws-cdk@2 destroy -c ami_id=$AMI
+```
+
+The `iosephus-<stack-id>` vault stays, with its backups, until they expire (35 days). Snapshots are billed while they exist; delete the recovery points in the AWS Backup console if you no longer need them.
 
 ### Estimated Cost & Budget Circuit Breaker
 
-| Resource | Est. USD/month (`us-east-1`, 24/7) |
+| Item | ≈ USD/month (`us-east-1`, running 24/7) |
 |---|---|
-| EC2 `t4g.small` (ARM64) | ~$12.30 |
-| EBS `gp3` 20 GB (encrypted) | ~$1.60 |
-| Public IPv4 address | ~$3.60 |
-| VPC (no NAT Gateway), SSM, S3 asset | ~$0.00 |
-| **Total** | **~$17.50/month** |
+| EC2 `t4g.small` (ARM64) | ~12.30 |
+| EBS `gp3` 20 GB (encrypted) | ~1.60 |
+| Public IPv4 | ~3.60 |
+| AWS Backup (incremental snapshots, 35 days) | ~0.50 to 1.50 |
+| VPC Flow Logs (CloudWatch Logs, 7 days) | < 0.50 |
+| VPC without NAT Gateway, SSM, S3 asset | ~0.00 |
+| **Total** | **~18 to 20/month** |
 
-When stopped, the instance costs only the EBS disk (~$1.60/month). Passing `-c email_alerta=...` attaches an **AWS Budgets Action** that automatically stops the EC2 instance when actual spend reaches **90%** of the `iosephus-20usd` budget (override the budget name with `-c orcamento=NAME`; the budget must exist before deploying). Because AWS billing updates with a few hours' delay, treat this as a safety brake rather than an exact hard cap.
+When stopped, the instance costs only the disk and the backups. With `-c email_alerta=...`, the stack creates an **AWS Budgets Action**: at **90%** of the `iosephus-20usd` budget, AWS stops the EC2 instance automatically (for a different budget, pass `-c orcamento=NAME`; the budget must exist before the deploy). Running all month, the bill gets close to that threshold (USD 18): stop the instance when you're not using it, or use a larger budget. AWS billing data lags by a few hours, so this works as a safety brake, not an exact cap.
 
 ---
 
 ## Testing & CI
 
 ```bash
-cd api && pip install -r requirements-dev.txt
+pip install -r api/requirements-dev.txt
 
-# 1. Pure domain & security unit tests (no database required)
-pytest
+# API suite (87 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
+# roles, $jsonSchema, and TTL as production. Starts the databases, tests, and removes everything.
+./scripts/testar.sh
+./scripts/testar.sh -k custodia            # arguments go to pytest
 
-# 2. Full end-to-end suite (23 tests) against real MySQL 8.4 (real schema & GRANTs; mongomock for MongoDB)
-MYSQL_APP_PASSWORD=teste ../scripts/criar_banco_teste.sh
-IOSEPHUS_TESTE_MYSQL=1 pytest
+# Smoke test: builds the images, starts the whole stack, and checks that the simulated attack becomes an incident
+./scripts/fumaca.sh
+
+# Infrastructure (10 tests): synthesis, stack properties, and cdk-nag, without an AWS account
+cd infra && pip install -r requirements-dev.txt && python -m pytest -q
 ```
 
-GitHub Actions (`.github/workflows/testes.yml`, with commit-pinned actions) runs all **23 tests** automatically on every push and pull request against a live MySQL 8.4 container—covering domain logic, E2E correlation/promotion/reconciliation, evidence tampering, optimistic locking, per-client API key isolation, cross-tenant `ativo_id` rejection, login rate limiting, timing-safe Argon2 checks, body-size limits (`413`), security headers, and MySQL `GRANT` enforcement (`1142 DELETE command denied`).
+Without Docker, `cd api && python -m pytest` runs only the tests that don't need a database; the rest are reported as *skipped*.
+
+What the suite covers, among other things:
+- **Custody**: role without `update` on evidence, evidence tampered with in MongoDB, history rewritten as root (broken chain), triggers that block moving status backward or changing the customer, each account's `GRANT`s (`1142`/`1143`).
+- **Engine**: late, out-of-order, and resent events; two engines at once; grouping into the open incident; provider SLA fallback; a faulty rule isolated; PostgreSQL brute force; failures in the same second as the success.
+- **Authentication**: two-step login, replayed code rejected, code attempt limit, logout, password change killing sessions, renewal ceiling, forged tokens, a rate limiter that holds **across 4 processes**, RFC 6238 test vectors.
+- **Ingestion**: revoked, expired, or foreign-organization keys, batch retries, out-of-range clocks, integers larger than 64 bits, OCSF parsers.
+- **Worker**: only one leader at a time, and a leader that dies releases the lock.
+
+GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) runs two jobs on every push and pull request: **api** (`testar.sh`, `pip-audit` on dependencies, and `fumaca.sh`) and **infra** (pytest with `cdk-nag`, and `pip-audit`). Dependabot proposes weekly updates for dependencies, actions, and the base image.
 
 ---
 
@@ -280,51 +431,58 @@ GitHub Actions (`.github/workflows/testes.yml`, with commit-pinned actions) runs
 ```text
 .
 ├── api/
-│   ├── Dockerfile                 # python:3.12-slim, non-root user (uid 10001), healthcheck
-│   ├── pytest.ini                 # pythonpath = . for local and CI test runs
-│   ├── requirements.txt           # FastAPI 0.165, Uvicorn, SQLAlchemy, PyMySQL, PyMongo 4.20, Argon2, PyJWT 2.15
+│   ├── Dockerfile                 # python:3.12-slim, non-root user (uid 10001), healthcheck on /api/pronto
+│   ├── requirements.txt           # FastAPI 0.165, SQLAlchemy, PyMySQL, PyMongo 4.20, Argon2, PyJWT, cryptography
+│   ├── requirements-dev.txt       # + pytest and httpx
 │   ├── app/
-│   │   ├── main.py                # FastAPI entrypoint, security headers, body limit, engine loop
-│   │   ├── config.py              # Pydantic Settings (fail-closed ≥32-char secrets, per-org keys)
-│   │   ├── limites.py             # Login rate limiter & ASGI request body size middleware (413)
-│   │   ├── db.py                  # MySQL (UTC) & MongoDB connections + row serializers
-│   │   ├── dominio.py             # Pure business rules (SHA-256, NIST lifecycle, integrity)
-│   │   ├── auth.py                # Argon2id login (rate-limited + concurrency cap), JWT, RBAC, API keys
-│   │   ├── ingestao.py            # POST /api/eventos: org/asset/IP validation, hash, MongoDB write
-│   │   ├── motor.py               # Correlation, atomic promotion (MySQL → MongoDB), reconciliation
-│   │   ├── incidentes.py          # Queue, KPIs, detail + live integrity check, claim, status updates
-│   │   ├── cli.py                 # Admin CLI (password setup, manual correlation/reconciliation)
-│   │   └── static/                # Zero-dependency SOC dashboard (HTML/CSS/JS, strict CSP)
-│   └── tests/
-│       ├── test_dominio.py        # Domain unit tests
-│       ├── test_seguranca.py      # Security unit tests (secrets, keys, rate limiter, IPs, 413, headers)
-│       └── test_fluxo.py          # E2E + tampering + optimistic lock + tenant isolation + GRANT tests
+│   │   ├── main.py                # FastAPI entry point: headers, body limit, /api/vivo, /api/pronto, /api/saude
+│   │   ├── worker.py              # Engine process: single leader (GET_LOCK), heartbeat, cycles
+│   │   ├── config.py              # Pydantic Settings (fail-closed secrets, MFA, limits)
+│   │   ├── db.py                  # Connections, schema version check
+│   │   ├── dominio.py             # Pure rules: canonical hash, NIST lifecycle, integrity, history chain
+│   │   ├── auth.py                # Login, second factor, sessions, RBAC, collector keys
+│   │   ├── mfa.py                 # TOTP (RFC 6238) and secret encryption (Fernet)
+│   │   ├── limites.py             # Shared rate limiter (MongoDB) and body size limit (413)
+│   │   ├── coletores.py           # Collector keys: create, check, revoke, list
+│   │   ├── ingestao.py            # POST /api/eventos: validation, idempotency, clock, hash, OCSF
+│   │   ├── normalizacao/          # OCSF parsers: windows.py, postgresql.py
+│   │   ├── motor.py               # Correlation, promotion, and reconciliation
+│   │   ├── incidentes.py          # Queue, KPIs, details with integrity checks, claim, status changes
+│   │   ├── cli.py                 # Admin CLI
+│   │   └── static/                # SOC dashboard (plain HTML/CSS/JS, strict CSP)
+│   └── tests/                     # 87 tests: conftest.py provides each process's account
 ├── db/
 │   ├── mysql/
-│   │   ├── 01_schema.sql          # 14 InnoDB tables (RBAC, SLA, assets, CVEs, incidents, custody, audit)
-│   │   ├── 02_usuario_app.sh      # Least-privilege app_soc user (append-only evidence & history)
-│   │   └── 03_seed_demo.sql       # Vale Verde demo dataset (orgs, SLAs, users, BlueKeep CVE, Rule #15)
+│   │   ├── 01_schema.sql          # 18 InnoDB tables, custody triggers, schema version
+│   │   ├── 02_usuarios.sh         # ios_api, ios_motor, and ios_admin accounts with minimal GRANTs
+│   │   └── 03_seed_demo.sql       # Vale Verde City Hall: orgs, SLAs, users, BlueKeep, Rule 15
 │   └── mongo/
-│       └── 01_init.js             # Custom iosephus_app role, $jsonSchema, partial 180-day TTL, IoC
+│       └── 01_init.js             # Per-process roles, $jsonSchema, indexes, TTL, evidencias, demo IoC
 ├── infra/
-│   ├── app.py                     # AWS CDK v2 entrypoint
-│   └── iosephus_infra/stack.py    # VPC (no NAT), ARM64 EC2, SSM, S3 asset, SHA-256 checks, Budgets stop
+│   ├── app.py                     # AWS CDK v2 entry point
+│   ├── iosephus_infra/stack.py    # VPC without NAT, ARM64 EC2, SSM, backup, flow logs, budget brake
+│   └── tests/test_stack.py        # Assertions and cdk-nag
 ├── scripts/
-│   ├── gerar_env.sh               # Random hex secrets generator
-│   ├── simular_ataque.py          # Vale Verde 45-event attack simulator (stdlib only)
-│   └── criar_banco_teste.sh       # Local MySQL test database initializer
-├── .github/workflows/testes.yml   # GitHub Actions CI pipeline (commit-pinned actions + MySQL 8.4)
-└── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + FastAPI orchestration
+│   ├── gerar_env.sh               # Generates secrets (--completar only adds missing ones)
+│   ├── simular_ataque.py          # Vale Verde scenario, 45 events (standard library only)
+│   ├── testar.sh                  # Suite against real databases in containers
+│   ├── fumaca.sh                  # Whole stack + simulated attack
+│   └── atualizar_ec2.sh           # Update on EC2 (invoked through SSM)
+├── docs/auditoria-e-evolucao.md   # Code audit and 4-phase evolution plan (Portuguese)
+├── .github/                       # CI (actions pinned by SHA) and Dependabot
+└── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + API + engine + CLI (admin profile)
 ```
 
 ---
 
 ## Roadmap
 
-- [ ] TLS termination with a custom domain (e.g., Caddy reverse proxy)
-- [ ] Production log collectors (Winlogbeat / Fluent Bit forwarding to `/api/eventos`)
-- [ ] Enforce MFA on dashboard login (the `usuarios.mfa_habilitado` column exists, but login does not enforce MFA yet)
-- [ ] JWT revocation on password change or logout
-- [ ] Automated volume backups to Amazon S3
-- [ ] Additional detection rule types in `motor.DETECTORES`
-- [ ] Automated vulnerability scan ingestion (`varreduras`) and network telemetry (`telemetria_rede`)
+Phase 1 of the [evolution plan](docs/auditoria-e-evolucao.md) (foundation: integrity, engine, authentication, collectors, and the first monitored database) is implemented. Next:
+
+- [ ] **Phase 2, database detection on both planes**: MySQL and MongoDB parsers, privilege and schema rules, CloudTrail through EventBridge, RDS logs through CloudWatch, behavior-based SQL injection detection.
+- [ ] **Phase 3, forensic custody**: Merkle-tree batches, checkpoints signed with AWS KMS, S3 Object Lock archive, an independent verifier, and a statistical baseline.
+- [ ] **Phase 4, automated response and production**: playbooks in simulation mode, safety locks, containment with human approval, separate accounts, Fargate, TLS with WAF, and managed databases.
+
+Open Phase 1 items:
+- [ ] A data volume separate from the system disk on EC2 (today the databases live on the root disk, covered by the daily backup).
+- [ ] Test the `pgaudit` parser against a real PostgreSQL (logins were tested that way; audit lines only with samples).

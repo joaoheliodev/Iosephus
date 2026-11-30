@@ -10,15 +10,6 @@ permissions:
 jobs:
   api:
     runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_ROOT_PASSWORD: root
-        ports: ["3306:3306"]
-        options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot --silent"
-          --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       # Actions fixadas por commit: uma tag pode ser movida para código malicioso
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -27,14 +18,32 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Banco de teste (schema, GRANTs e seed do repositório)
+      - name: Dependências
+        run: pip install -r api/requirements-dev.txt
+      - name: Testes contra MySQL e MongoDB reais (mesmas imagens e scripts de init da produção)
+        run: ./scripts/testar.sh
+      - name: Vulnerabilidades conhecidas nas dependências
         run: |
-          printf '[client]\nhost=127.0.0.1\nuser=root\npassword=root\n' > ~/.my.cnf
-          MYSQL_APP_PASSWORD=teste ./scripts/criar_banco_teste.sh
-      - name: Testes
-        working-directory: api
-        env:
-          IOSEPHUS_TESTE_MYSQL: "1"
+          pip install "pip-audit==2.10.*"
+          pip-audit -r api/requirements.txt
+      - name: A imagem constrói e um ataque simulado vira incidente (fumaça)
+        run: ./scripts/fumaca.sh
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Dependências
+        run: pip install -r infra/requirements-dev.txt
+      - name: Síntese, assertions e cdk-nag (sem conta AWS)
+        working-directory: infra
+        run: python -m pytest -q
+      - name: Vulnerabilidades conhecidas nas dependências
         run: |
-          pip install -r requirements-dev.txt
-          pytest -q
+          pip install "pip-audit==2.10.*"
+          pip-audit -r infra/requirements.txt

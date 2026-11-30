@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 let token = null;
 let eu = null;
 let selecionado = null;
+let desafio = null;   // entre a senha e o código do autenticador
 
 try { token = sessionStorage.getItem("iosephus_token"); } catch (_) { /* navegação privada */ }
 
@@ -27,7 +28,9 @@ async function api(caminho, opcoes = {}) {
     ...opcoes,
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  if (r.status === 401 && caminho !== "/api/auth/login") { sair(); throw new Error("Sessão expirada"); }
+  if (r.status === 401 && !caminho.startsWith("/api/auth/login") && caminho !== "/api/auth/mfa") {
+    sair(); throw new Error("Sessão expirada");
+  }
   const corpo = await r.json().catch(() => ({}));
   if (!r.ok) {
     const d = corpo.detail;
@@ -50,6 +53,11 @@ function tempo(min) {
 }
 
 // ---------------------------------------------------------------- sessão
+function guardar(r) {
+  token = r.token;
+  try { sessionStorage.setItem("iosephus_token", token); } catch (_) {}
+}
+
 async function entrar(ev) {
   ev.preventDefault();
   $("erro-login").textContent = "";
@@ -57,17 +65,46 @@ async function entrar(ev) {
     const r = await api("/api/auth/login", {
       method: "POST", body: JSON.stringify({ email: $("email").value, senha: $("senha").value }),
     });
-    token = r.token;
-    try { sessionStorage.setItem("iosephus_token", token); } catch (_) {}
     $("senha").value = "";
+    if (r.mfa_pendente) {   // senha certa: falta o código do autenticador
+      desafio = r.desafio;
+      $("form-login").hidden = true; $("form-mfa").hidden = false; $("codigo").focus();
+      return;
+    }
+    guardar(r);
     await iniciar();
   } catch (e) { $("erro-login").textContent = e.message; }
 }
 
+async function confirmarCodigo(ev) {
+  ev.preventDefault();
+  $("erro-mfa").textContent = "";
+  try {
+    const r = await api("/api/auth/mfa", {
+      method: "POST", body: JSON.stringify({ desafio, codigo: $("codigo").value }),
+    });
+    desafio = null;
+    $("codigo").value = ""; $("form-mfa").hidden = true; $("form-login").hidden = false;
+    guardar(r);
+    await iniciar();
+  } catch (e) { $("erro-mfa").textContent = e.message; $("codigo").value = ""; }
+}
+
 function sair() {
-  token = null; eu = null; selecionado = null;
+  // Encerra a sessão no servidor também (o token deixa de valer em qualquer aba). fetch direto: se o
+  // token já expirou, a resposta 401 não pode chamar sair() de novo.
+  if (token) {
+    fetch("/api/auth/sair", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  }
+  token = null; eu = null; selecionado = null; desafio = null;
   try { sessionStorage.removeItem("iosephus_token"); } catch (_) {}
+  $("form-mfa").hidden = true; $("form-login").hidden = false;
   $("tela-painel").hidden = true; $("sessao").hidden = true; $("tela-login").hidden = false;
+}
+
+async function renovar() {   // o token vale 30 min; enquanto o painel está aberto, a sessão continua
+  if (!token) return;
+  try { guardar(await api("/api/auth/renovar", { method: "POST" })); } catch (_) { /* api() já saiu */ }
 }
 
 async function iniciar() {
@@ -157,7 +194,9 @@ async function abrir(id, marcar = true) {
     ))),
   )));
 
-  blocos.push(el("h3", {}, "Histórico (auditoria)"));
+  blocos.push(el("h3", {}, "Histórico (auditoria) ",
+    el("span", { class: `integridade ${d.historico_integro ? "INTEGRA" : "ADULTERADA"}` },
+      d.historico_integro ? "CADEIA ÍNTEGRA" : "CADEIA QUEBRADA")));
   blocos.push(el("ul", { class: "historico" }, d.historico.map((h) => el("li", {},
     el("span", { class: "quando" }, fmt(h.registrado_em)), " ",
     `${h.status_anterior ? h.status_anterior + " → " : ""}${h.status_novo} · ${h.usuario}`,
@@ -191,7 +230,9 @@ async function executar(caminho, corpo) {
 
 // ---------------------------------------------------------------- início
 $("form-login").addEventListener("submit", entrar);
+$("form-mfa").addEventListener("submit", confirmarCodigo);
 $("sair").addEventListener("click", sair);
 $("mostrar-encerrados").addEventListener("change", atualizar);
 setInterval(() => atualizar().catch(() => {}), 30000);
+setInterval(renovar, 10 * 60 * 1000);
 iniciar().catch(() => sair());

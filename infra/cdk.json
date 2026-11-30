@@ -1,6 +1,8 @@
 {
   "app": "python3 app.py",
   "context": {
+    "ami_id": "",
+    "backup": true,
     "email_alerta": "",
     "acesso_cidr": "",
     "orcamento": "iosephus-20usd",

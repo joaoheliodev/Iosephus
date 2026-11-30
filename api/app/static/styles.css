@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }  /* sem isso, um display: flex numa classe vence o atributo hidden */
 :root {
   --noite: #141A2E;
   --noite-2: #1C2440;

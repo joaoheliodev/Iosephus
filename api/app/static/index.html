@@ -30,6 +30,13 @@
         <button class="botao" type="submit">Entrar</button>
         <p id="erro-login" class="erro" role="alert"></p>
       </form>
+      <form id="form-mfa" hidden>
+        <label>Código do autenticador
+          <input id="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+        </label>
+        <button class="botao" type="submit">Confirmar</button>
+        <p id="erro-mfa" class="erro" role="alert"></p>
+      </form>
     </section>
 
     <section id="tela-painel" hidden>
