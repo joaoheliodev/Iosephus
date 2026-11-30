@@ -1,65 +1,43 @@
-"""Limites contra abuso: tentativas de login e tamanho do corpo das requisições."""
-import threading
-import time
-from collections import deque
+"""Limites contra abuso: tentativas (login, segundo fator, coletor) e tamanho do corpo das requisições."""
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
+from pymongo import ReturnDocument
 
 from .config import settings
+from .db import mongo
 
 
-class LimitadorDeTentativas:
-    """Janela deslizante em memória (uma réplica da API basta no MVP).
+class LimitadorCompartilhado:
+    """Janela fixa com o contador no MongoDB.
 
-    `consumir` reserva a tentativa ANTES do trabalho caro (Argon2): rajadas paralelas não
-    passam todas pela checagem antes de a primeira falha ser registrada.
+    Em memória, cada processo (e cada réplica) tinha o próprio contador, e reiniciar a API zerava tudo
+    (achado S3). Aqui todos veem o mesmo número. A atualização é atômica num documento só: contar e abrir
+    janela nova acontecem no mesmo passo, sem a corrida do "não existe, então cria". O TTL do MongoDB apaga o
+    contador vencido (pode levar até um minuto, então o bloqueio pode durar um pouco além da janela).
     """
 
-    def __init__(self, max_chaves: int = 50_000):
-        self._registros: dict[str, deque[float]] = {}
-        self._trava = threading.Lock()
-        self._max_chaves = max_chaves
-
-    def consumir(self, chave: str, maximo: int, janela_s: float) -> bool:
-        agora = time.monotonic()
-        with self._trava:
-            fila = self._registros.get(chave)
-            if fila is None:
-                if len(self._registros) >= self._max_chaves:
-                    self._purgar(agora, janela_s)
-                fila = self._registros[chave] = deque()
-            while fila and fila[0] <= agora - janela_s:
-                fila.popleft()
-            if len(fila) >= maximo:
-                return False
-            fila.append(agora)
-            return True
+    def consumir(self, chave: str, maximo: int, janela_s: int) -> bool:
+        """Reserva uma tentativa. False se a janela já está cheia."""
+        agora = datetime.now(timezone.utc)
+        vigente = {"$gt": ["$expira_em", agora]}  # documento novo (sem expira_em) cai no "não"
+        doc = mongo().limites.find_one_and_update(
+            {"_id": chave},
+            [{"$set": {"n": {"$cond": [vigente, {"$add": ["$n", 1]}, 1]},
+                       "expira_em": {"$cond": [vigente, "$expira_em", agora + timedelta(seconds=janela_s)]}}}],
+            upsert=True, return_document=ReturnDocument.AFTER)
+        return doc["n"] <= maximo
 
     def devolver(self, chave: str) -> None:
-        """Desfaz a última reserva (a tentativa deu certo)."""
-        with self._trava:
-            fila = self._registros.get(chave)
-            if fila:
-                fila.pop()
-            if not fila:
-                self._registros.pop(chave, None)
+        """Desfaz a última reserva (a tentativa deu certo, ou o servidor recusou por estar ocupado)."""
+        mongo().limites.update_one({"_id": chave, "n": {"$gt": 0}}, {"$inc": {"n": -1}})
 
     def esquecer(self, chave: str) -> None:
-        with self._trava:
-            self._registros.pop(chave, None)
+        mongo().limites.update_one({"_id": chave}, {"$set": {"n": 0}})
 
-    def zerar(self) -> None:
-        with self._trava:
-            self._registros.clear()
 
-    def _purgar(self, agora: float, janela_s: float) -> None:
-        # Memória limitada: tira as chaves vencidas; se não bastar, as mais antigas
-        for chave in [k for k, f in self._registros.items() if not f or f[-1] <= agora - janela_s]:
-            del self._registros[chave]
-        excesso = len(self._registros) - self._max_chaves + 1
-        for chave in list(self._registros)[:max(excesso, 0)]:
-            del self._registros[chave]
+limitador = LimitadorCompartilhado()
 
 
 class LimiteDeCorpo:

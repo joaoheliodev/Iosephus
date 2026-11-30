@@ -11,8 +11,12 @@ import pytest
 
 BANCOS = bool(os.environ.get("IOSEPHUS_TESTE_BANCOS"))
 
-# Segredo de teste, igual para todos os módulos: settings() é lido uma vez e fica em cache
+# Segredos de teste, iguais para todos os módulos: settings() é lido uma vez e fica em cache
 os.environ["JWT_SECRET"] = "segredo-de-teste-com-tamanho-suficiente-32"
+os.environ["MFA_CHAVE"] = "dGVzdGUtZGEtY2hhdmUtZmVybmV0LTMyLWJ5dGVzISE="   # 32 bytes, só para teste
+# O segundo fator obrigatório é testado em test_auth.py, com relógio controlado; no resto da suíte, as
+# contas entram só com senha (cada código TOTP vale uma vez, e os testes fazem vários logins por segundo)
+os.environ["MFA_OBRIGATORIO"] = "false"
 # Sem bancos, as URLs apontam para uma porta fechada: um teste de unidade que tocar o banco falha na hora
 os.environ.setdefault("MYSQL_URL", "mysql+pymysql://app_soc:x@127.0.0.1:1/iosephus?charset=utf8mb4")
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:1/iosephus")
@@ -144,3 +148,11 @@ def novo_coletor():
         with _credenciais(os.environ["MYSQL_ADMIN_URL"]):
             return coletores.criar(organizacao_id, f"teste-{next(numero)}", dias)
     return criar
+
+
+@pytest.fixture
+def limites_limpos(mongo_root):
+    """Zera os contadores do limitador compartilhado antes e depois do teste."""
+    mongo_root.limites.delete_many({})
+    yield
+    mongo_root.limites.delete_many({})

@@ -53,6 +53,11 @@ services:
       MYSQL_URL: mysql+pymysql://ios_api:${MYSQL_API_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
       MONGO_URL: mongodb://ios_api:${MONGO_API_PASSWORD}@mongo:27017/iosephus?authSource=iosephus
       JWT_SECRET: ${JWT_SECRET:?defina no .env}   # os coletores usam chave própria, criada pela CLI
+      MFA_CHAVE: ${MFA_CHAVE:?defina no .env}     # cifra os segredos TOTP guardados no banco
+      MFA_OBRIGATORIO: ${MFA_OBRIGATORIO:-true}   # false só para demonstração local sem autenticador
+      # Só confie em X-Forwarded-For vindo destes endereços (o ALB, por exemplo). Nunca "*".
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      API_DOCS: ${API_DOCS:-false}                # /api/docs só quando pedido (laboratório)
     ports:
       # Padrão: só a própria máquina acessa. Na EC2, o .env troca para 0.0.0.0:80.
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:8000"
@@ -85,6 +90,7 @@ services:
       mysql: { condition: service_healthy }
     environment:
       MYSQL_URL: mysql+pymysql://ios_admin:${MYSQL_ADMIN_PASSWORD}@mysql:3306/iosephus?charset=utf8mb4
+      MFA_CHAVE: ${MFA_CHAVE:?defina no .env}
     healthcheck:
       disable: true
 

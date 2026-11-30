@@ -9,6 +9,7 @@
 set -euo pipefail
 
 aleatorio() { openssl rand -hex "$1"; }
+chave_fernet() { openssl rand -base64 32 | tr '+/' '-_'; }   # 32 bytes em base64 "urlsafe"
 segredos() {
   cat <<FIM
 MYSQL_ROOT_PASSWORD $(aleatorio 24)
@@ -19,6 +20,7 @@ MONGO_ROOT_PASSWORD $(aleatorio 24)
 MONGO_API_PASSWORD $(aleatorio 24)
 MONGO_MOTOR_PASSWORD $(aleatorio 24)
 JWT_SECRET $(aleatorio 32)
+MFA_CHAVE $(chave_fernet)
 FIM
 }
 

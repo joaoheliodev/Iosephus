@@ -1,6 +1,9 @@
 """Comandos de administração. Cada um roda no container com a conta certa para ele:
 
-  docker compose run --rm admin definir-senha analista2@iosephus.local
+  docker compose run --rm admin definir-senha analista2@iosephus.local      # também encerra as sessões
+  docker compose run --rm admin mfa-ativar analista2@iosephus.local         # mostra o segredo uma vez
+  docker compose run --rm admin mfa-desativar analista2@iosephus.local
+  docker compose run --rm admin sessoes-encerrar analista2@iosephus.local
   docker compose run --rm admin coletor-criar 7 agente-srv-arquivos [dias]   # imprime a chave uma vez
   docker compose run --rm admin coletor-revogar 3
   docker compose run --rm admin coletor-listar [organizacao_id]
@@ -12,8 +15,9 @@ import sys
 
 from sqlalchemy import text
 
-from . import coletores
+from . import coletores, mfa
 from .auth import gerar_hash
+from .config import settings
 from .db import mysql, verificar_schema
 
 
@@ -24,12 +28,53 @@ def definir_senha(email: str) -> None:
         sys.exit("Use pelo menos 12 caracteres.")
     if senha != getpass.getpass("Repita: "):
         sys.exit("As senhas não conferem.")
-    with mysql().begin() as c:
-        r = c.execute(text("UPDATE usuarios SET senha_hash = :h WHERE email = :e"),
-                      {"h": gerar_hash(senha), "e": email.strip().lower()})
+    with mysql().begin() as c:  # token_versao + 1: os tokens emitidos com a senha antiga deixam de valer
+        r = c.execute(text("UPDATE usuarios SET senha_hash = :h, token_versao = token_versao + 1 "
+                           "WHERE email = :e"), {"h": gerar_hash(senha), "e": email.strip().lower()})
     if r.rowcount == 0:
         sys.exit(f"Usuário {email} não encontrado.")
-    print(f"Senha de {email} definida.")
+    print(f"Senha de {email} definida. As sessões abertas foram encerradas.")
+
+
+def mfa_ativar(email: str) -> str:
+    """Cadastra o segundo fator e devolve o segredo em base32 (o mesmo que o QR code leva)."""
+    verificar_schema(mongo_tambem=False)
+    chave = settings().mfa_chave or sys.exit("MFA_CHAVE não definida para a CLI.")
+    segredo = mfa.novo_segredo()
+    with mysql().begin() as c:
+        r = c.execute(text("""UPDATE usuarios
+                                 SET mfa_segredo = :s, mfa_habilitado = TRUE, mfa_ultimo_passo = NULL,
+                                     token_versao = token_versao + 1
+                               WHERE email = :e"""),
+                      {"s": mfa.cifrar(chave, segredo), "e": email.strip().lower()})
+    if r.rowcount == 0:
+        sys.exit(f"Usuário {email} não encontrado.")
+    print(mfa.uri(email, segredo))
+    print(f"Segredo para digitar no aplicativo: {mfa.base32(segredo)}", file=sys.stderr)
+    print("A linha acima vira QR code em qualquer gerador. Ela não aparece de novo: o banco guarda o segredo "
+          "cifrado.", file=sys.stderr)
+    return mfa.base32(segredo)
+
+
+def mfa_desativar(email: str) -> None:
+    verificar_schema(mongo_tambem=False)
+    with mysql().begin() as c:
+        r = c.execute(text("""UPDATE usuarios SET mfa_segredo = NULL, mfa_habilitado = FALSE,
+                                     mfa_ultimo_passo = NULL, token_versao = token_versao + 1
+                               WHERE email = :e"""), {"e": email.strip().lower()})
+    if r.rowcount == 0:
+        sys.exit(f"Usuário {email} não encontrado.")
+    print(f"MFA de {email} removido. Com MFA_OBRIGATORIO, a conta só entra depois de cadastrar de novo.")
+
+
+def sessoes_encerrar(email: str) -> None:
+    verificar_schema(mongo_tambem=False)
+    with mysql().begin() as c:
+        r = c.execute(text("UPDATE usuarios SET token_versao = token_versao + 1 WHERE email = :e"),
+                      {"e": email.strip().lower()})
+    if r.rowcount == 0:
+        sys.exit(f"Usuário {email} não encontrado.")
+    print(f"Todas as sessões de {email} foram encerradas.")
 
 
 def coletor_criar(organizacao_id: str, nome: str, dias: str | None = None) -> None:
@@ -54,7 +99,9 @@ def coletor_listar(organizacao_id: str | None = None) -> None:
         print(f"{c.id:>5}  {c.cliente}  ·  {c.nome}  ·  {situacao}  ·  {uso}")
 
 
-COMANDOS = {"definir-senha": (definir_senha, 1, 1), "coletor-criar": (coletor_criar, 2, 3),
+COMANDOS = {"definir-senha": (definir_senha, 1, 1), "mfa-ativar": (mfa_ativar, 1, 1),
+            "mfa-desativar": (mfa_desativar, 1, 1), "sessoes-encerrar": (sessoes_encerrar, 1, 1),
+            "coletor-criar": (coletor_criar, 2, 3),
             "coletor-revogar": (coletor_revogar, 1, 1), "coletor-listar": (coletor_listar, 0, 1)}
 
 

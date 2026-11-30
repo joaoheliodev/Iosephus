@@ -28,8 +28,11 @@ async def ciclo_de_vida(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Iosephus SOC", version="0.1.0", lifespan=ciclo_de_vida,
-              docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+# A documentação interativa descreve cada rota e cada campo: só no laboratório, com API_DOCS=true (achado S8)
+_docs = settings().api_docs
+app = FastAPI(title="Iosephus SOC", version="0.2.0", lifespan=ciclo_de_vida,
+              docs_url="/api/docs" if _docs else None, openapi_url="/api/openapi.json" if _docs else None,
+              redoc_url=None)
 app.include_router(auth.router)
 app.include_router(ingestao.router)
 app.include_router(incidentes.router)

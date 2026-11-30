@@ -14,6 +14,7 @@ if (!senhaApi || !senhaMotor) throw new Error("MONGO_API_PASSWORD e MONGO_MOTOR_
 const em = (colecao, ...acoes) => ({ resource: { db: "iosephus", collection: colecao }, actions: acoes });
 db.createRole({ role: "iosephus_api", roles: [], privileges: [
   em("eventos", "find", "insert"),
+  em("limites", "find", "insert", "update"),     // contadores do limite de tentativas (TTL apaga)
   em("evidencias", "find"),
   em("alertas", "find"),
   em("motor_estado", "find"),
@@ -31,7 +32,7 @@ db.createUser({ user: "ios_api", pwd: senhaApi, roles: [{ role: "iosephus_api", 
 db.createUser({ user: "ios_motor", pwd: senhaMotor, roles: [{ role: "iosephus_motor", db: "iosephus" }] });
 
 // meta: versão do schema. A API e o motor recusam subir num banco de outra versão
-db.meta.insertOne({ _id: "schema", versao: 4 });
+db.meta.insertOne({ _id: "schema", versao: 5 });
 
 // eventos: fato bruto, um envelope comum para qualquer fonte
 db.createCollection("eventos", {
@@ -85,6 +86,11 @@ db.createCollection("alertas");
 db.alertas.createIndex({ organizacao_id: 1, status: 1, criado_em: -1 });               // fila de triagem
 db.alertas.createIndex({ status: 1, criado_em: 1 });                                   // reconciliação
 db.alertas.createIndex({ chave_dedup: 1 }, { unique: true });                         // dois motores, um alerta só
+
+// limites: contadores de tentativas (login, segundo fator, coletor), vistos por todas as réplicas da API.
+// Cada um vence sozinho: o TTL apaga quando expira_em passa.
+db.createCollection("limites");
+db.limites.createIndex({ expira_em: 1 }, { expireAfterSeconds: 0 });
 
 // motor_estado: batimento do motor (hora do último ciclo completo, mostrada em /api/saude)
 db.createCollection("motor_estado");

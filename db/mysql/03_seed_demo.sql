@@ -19,13 +19,15 @@ INSERT INTO permissoes (id, codigo) VALUES
 INSERT INTO perfil_permissao VALUES
  (1,1),(1,2),(1,3),(1,4),(1,5),(2,1),(2,3),(3,1),(3,2),(3,3),(3,4),(4,1),(5,1),(5,3);
 
--- senha_hash "!" nunca confere com Argon2: a conta existe, mas ninguém entra até definir a senha
-INSERT INTO usuarios (id, organizacao_id, perfil_id, nome, email, senha_hash, mfa_habilitado) VALUES
- (1, 1, 1, 'Administrador',        'admin@iosephus.local',     '!', FALSE),
- (2, 1, 5, 'svc-motor-correlacao', 'motor@iosephus.local',     '!', FALSE),
- (5, 1, 3, 'Analista N2',          'analista2@iosephus.local', '!', TRUE),
- (6, 1, 3, 'Analista N2 (b)',      'analista3@iosephus.local', '!', TRUE),
- (9, 7, 4, 'Gestor de TI',         'ti@valeverde.example',     '!', TRUE);
+-- senha_hash "!" nunca confere com Argon2: a conta existe, mas ninguém entra até definir a senha.
+-- Nenhuma tem MFA cadastrado: com MFA_OBRIGATORIO (o padrão), o login pede o cadastro antes
+--   docker compose run --rm admin mfa-ativar EMAIL
+INSERT INTO usuarios (id, organizacao_id, perfil_id, nome, email, senha_hash) VALUES
+ (1, 1, 1, 'Administrador',        'admin@iosephus.local',     '!'),
+ (2, 1, 5, 'svc-motor-correlacao', 'motor@iosephus.local',     '!'),
+ (5, 1, 3, 'Analista N2',          'analista2@iosephus.local', '!'),
+ (6, 1, 3, 'Analista N2 (b)',      'analista3@iosephus.local', '!'),
+ (9, 7, 4, 'Gestor de TI',         'ti@valeverde.example',     '!');
 
 INSERT INTO ativos (id, organizacao_id, hostname, ip, tipo, sistema_operacional, criticidade, responsavel_id) VALUES
  (3,  7, 'FW-BORDA',     '10.20.0.1',  'FIREWALL', 'pfSense',                'CRITICA', 9),

@@ -2,7 +2,8 @@
 import pytest
 from pydantic import ValidationError
 
-BASE = {"mysql_url": "mysql+pymysql://x", "mongo_url": "mongodb://x", "jwt_secret": "j" * 32}
+BASE = {"mysql_url": "mysql+pymysql://x", "mongo_url": "mongodb://x", "jwt_secret": "j" * 32,
+        "mfa_chave": "dGVzdGUtZGEtY2hhdmUtZmVybmV0LTMyLWJ5dGVzISE="}
 
 
 @pytest.fixture
@@ -49,22 +50,58 @@ def test_chave_malformada_nem_chega_ao_banco(monkeypatch):
     assert coletores.autenticar("qualquer coisa") is None
 
 
-# ------------------------------------------------------------------ limitador
-def test_limitador_de_tentativas(monkeypatch):
-    from app import limites
+# ------------------------------------------------------------------ segundo fator e limites
+def test_totp_bate_com_os_vetores_da_rfc_6238():
+    from app import mfa
 
-    agora = [1000.0]
-    monkeypatch.setattr(limites.time, "monotonic", lambda: agora[0])
-    lim = limites.LimitadorDeTentativas(max_chaves=3)
-    assert all(lim.consumir("ip", 3, 60) for _ in range(3))
-    assert not lim.consumir("ip", 3, 60)
-    lim.devolver("ip")
-    assert lim.consumir("ip", 3, 60)
-    agora[0] += 61                                   # janela venceu
-    assert lim.consumir("ip", 3, 60)
-    for k in ("a", "b", "c", "d"):                   # memória limitada
-        lim.consumir(k, 3, 60)
-    assert len(lim._registros) <= 3
+    segredo = b"12345678901234567890"  # Apêndice B da RFC 6238 (SHA-1); 8 dígitos lá, 6 aqui
+    for instante, esperado in ((59, "287082"), (1111111109, "081804"), (1234567890, "005924"),
+                               (2000000000, "279037")):
+        assert mfa.codigo(segredo, instante // mfa.PASSO_S) == esperado
+
+
+def test_totp_aceita_um_passo_de_folga_e_so_digitos(monkeypatch):
+    from app import mfa
+
+    segredo = mfa.novo_segredo()
+    monkeypatch.setattr(mfa, "relogio", lambda: 1_900_000_000.0)
+    atual = mfa.passo_atual()
+    for desvio in (-1, 0, 1):
+        assert mfa.conferir(segredo, mfa.codigo(segredo, atual + desvio)) == atual + desvio
+    assert mfa.conferir(segredo, mfa.codigo(segredo, atual + 2)) is None
+    for ruim in ("", "12345", "1234567", "12a456", "      "):
+        assert mfa.conferir(segredo, ruim) is None
+
+
+def test_segredo_totp_sai_cifrado_e_volta_igual():
+    from app import mfa
+    from app.config import settings
+
+    segredo = mfa.novo_segredo()
+    cifrado = mfa.cifrar(settings().mfa_chave, segredo)
+    assert segredo not in cifrado and mfa.decifrar(settings().mfa_chave, cifrado) == segredo
+    assert mfa.uri("ana@x.com", segredo).startswith("otpauth://totp/Iosephus:ana%40x.com?secret=")
+
+
+def test_chave_mfa_invalida_nao_passa():
+    from app.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **(BASE | {"mfa_chave": "nao-e-fernet"}))
+    with pytest.raises(RuntimeError, match="MFA_CHAVE"):
+        Settings(_env_file=None, **(BASE | {"mfa_chave": ""})).exigir_segredos_da_api()
+
+
+def test_limite_por_ip_so_para_ip_publico():
+    """Achado S4: atrás do túnel SSM todo mundo chega com o IP do gateway do Docker."""
+    from app.auth import _chave_por_ip
+
+    for privado in ("172.18.0.1", "127.0.0.1", "10.0.0.5", "::1", "fd00::1", "testclient", "desconhecido"):
+        assert _chave_por_ip(privado) is None
+    assert _chave_por_ip("203.0.113.45") is None          # faixa de documentação também não é global
+    assert _chave_por_ip("8.8.8.8") == "login:ip:8.8.8.8"
+    assert _chave_por_ip("2001:4860:4860::8888") == _chave_por_ip("2001:4860:4860::1") == \
+        "login:ip:2001:4860:4860::/64"                      # IPv6 agrupado por /64
 
 
 # ------------------------------------------------------------------ entrada
@@ -111,3 +148,9 @@ def test_pronto_responde_503_com_um_banco_fora(cliente, monkeypatch):
     assert r.status_code == 503 and r.json()["mongodb"] == "erro"
     monkeypatch.setattr(main, "_estado_dos_bancos", lambda: {"mysql": "ok", "mongodb": "ok"})
     assert cliente.get("/api/pronto").status_code == 200
+
+
+def test_documentacao_da_api_desligada_por_padrao(cliente):
+    """Achado S8: /api/docs descrevia cada rota sem login."""
+    assert cliente.get("/api/docs").status_code == 404
+    assert cliente.get("/api/openapi.json").status_code == 404

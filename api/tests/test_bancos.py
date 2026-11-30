@@ -140,8 +140,8 @@ def test_ninguem_apaga_evidencia_nem_historico(mysql_app, mysql_motor):
 def test_so_a_conta_admin_troca_senha(mysql_app, mysql_motor, mysql_admin):
     """Achado C4: com a credencial da API, trocar o hash do ADMIN dava acesso de ADMIN."""
     trocar = "UPDATE usuarios SET senha_hash = '!' WHERE email = 'admin@iosephus.local'"
-    assert _erro_mysql(mysql_app, trocar) == 1142
-    assert _erro_mysql(mysql_motor, trocar) == 1142
+    assert _erro_mysql(mysql_app, trocar) == 1143     # a API só atualiza a coluna mfa_ultimo_passo
+    assert _erro_mysql(mysql_motor, trocar) == 1142   # o motor nem isso
     assert _erro_mysql(mysql_admin, trocar) is None
     assert _erro_mysql(mysql_admin, "UPDATE usuarios SET ativo = 0 WHERE id = 6") == 1143  # só a coluna da senha
 

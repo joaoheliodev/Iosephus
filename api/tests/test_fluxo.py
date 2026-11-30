@@ -207,27 +207,19 @@ def test_ativo_de_outra_organizacao(ambiente, chave, novo_coletor):
                         headers={"X-API-Key": chave}).status_code == 201
 
 
-def test_limite_de_tentativas_de_login(ambiente):
-    from app import auth
-
+def test_limite_de_tentativas_de_login(ambiente, limites_limpos):
     cliente, _ = ambiente
-    auth._falhas_por_conta.zerar()
-    auth._falhas_por_ip.zerar()
-    try:
-        errada = {"email": "analista3@iosephus.local", "senha": "errada"}
-        for _ in range(5):
-            assert cliente.post("/api/auth/login", json=errada).status_code == 401
-        certa = {"email": "analista3@iosephus.local", "senha": SENHA}
-        r = cliente.post("/api/auth/login", json=certa)
-        assert r.status_code == 429 and "Retry-After" in r.headers
-        # Outra conta do mesmo IP ainda entra (o limite por IP é maior)
-        _login(cliente, "analista2@iosephus.local")
-    finally:
-        auth._falhas_por_conta.zerar()
-        auth._falhas_por_ip.zerar()
+    errada = {"email": "analista3@iosephus.local", "senha": "errada"}
+    for _ in range(5):
+        assert cliente.post("/api/auth/login", json=errada).status_code == 401
+    certa = {"email": "analista3@iosephus.local", "senha": SENHA}
+    r = cliente.post("/api/auth/login", json=certa)
+    assert r.status_code == 429 and "Retry-After" in r.headers
+    # Outra conta do mesmo IP ainda entra (o limite por IP é maior, e só vale para IP público)
+    _login(cliente, "analista2@iosephus.local")
 
 
-def test_conta_sem_senha_gasta_argon2(ambiente, monkeypatch):
+def test_conta_sem_senha_gasta_argon2(ambiente, monkeypatch, limites_limpos):
     """Conta com senha_hash "!" não pode responder mais rápido que e-mail inexistente."""
     from app import auth
 
@@ -238,5 +230,3 @@ def test_conta_sem_senha_gasta_argon2(ambiente, monkeypatch):
     for email in ("admin@iosephus.local", "ninguem@iosephus.local"):  # sem senha / inexistente
         assert cliente.post("/api/auth/login", json={"email": email, "senha": "x"}).status_code == 401
     assert chamadas == [auth._HASH_FALSO, auth._HASH_FALSO]
-    auth._falhas_por_conta.zerar()
-    auth._falhas_por_ip.zerar()

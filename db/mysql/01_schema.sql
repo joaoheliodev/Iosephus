@@ -49,10 +49,24 @@ CREATE TABLE usuarios (
   nome           VARCHAR(120) NOT NULL,
   email          VARCHAR(254) NOT NULL UNIQUE,
   senha_hash     VARCHAR(255) NOT NULL,           -- Argon2id/bcrypt, nunca a senha
-  mfa_habilitado BOOLEAN NOT NULL DEFAULT FALSE,
+  mfa_habilitado BOOLEAN NOT NULL DEFAULT FALSE,  -- TRUE quando o segundo fator (TOTP) está cadastrado
+  mfa_segredo    VARBINARY(255),                  -- segredo TOTP cifrado (Fernet; a chave fica fora do banco)
+  mfa_ultimo_passo BIGINT UNSIGNED,               -- passo do último código aceito: cada código vale uma vez
+  token_versao   INT UNSIGNED NOT NULL DEFAULT 0, -- +1 derruba todas as sessões (troca de senha, por ex.)
   ativo          BOOLEAN NOT NULL DEFAULT TRUE,
   FOREIGN KEY (organizacao_id) REFERENCES organizacoes(id),
   FOREIGN KEY (perfil_id)      REFERENCES perfis(id)
+);
+
+CREATE TABLE sessoes (                            -- cada login no painel: o token só vale com a sessão viva
+  jti         CHAR(32)     PRIMARY KEY,           -- identificador gravado no token
+  usuario_id  INT UNSIGNED NOT NULL,
+  criada_em   DATETIME     NOT NULL,
+  expira_em   DATETIME     NOT NULL,              -- teto absoluto, mesmo com renovações
+  revogada_em DATETIME,                           -- logout (ou o administrador encerrou)
+  ip          VARCHAR(45),
+  INDEX (usuario_id, criada_em),
+  FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
 );
 
 CREATE TABLE coletores (                          -- uma credencial por coletor, presa a um cliente
@@ -202,7 +216,7 @@ CREATE TABLE schema_versao (                      -- a API e o motor recusam sub
   versao      SMALLINT UNSIGNED PRIMARY KEY,
   aplicada_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-INSERT INTO schema_versao (versao) VALUES (4);
+INSERT INTO schema_versao (versao) VALUES (5);
 
 -- D. Regras que valem para qualquer conta, até para quem escreve SQL direto no banco -----------------
 DELIMITER //
