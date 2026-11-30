@@ -142,13 +142,23 @@ CREATE TABLE incidentes (
   encerrado_em              DATETIME,
   ciencia_dados_pessoais_em DATETIME,              -- início do prazo de comunicação à ANPD
   comunicado_anpd_em        DATETIME,
+  chave_entidade            CHAR(64),              -- regra + cliente + IP + ativo: agrupa o mesmo ataque
   INDEX (organizacao_id, status),
   INDEX (status, prazo_resolucao),                 -- fila do dashboard ordenada por SLA
+  INDEX (chave_entidade, status),                  -- o motor procura o incidente aberto do mesmo ataque
   FOREIGN KEY (organizacao_id) REFERENCES organizacoes(id),
   FOREIGN KEY (regra_id)       REFERENCES regras_deteccao(id),
   FOREIGN KEY (analista_id)    REFERENCES usuarios(id),
   CHECK (alerta_origem_id REGEXP '^[0-9a-f]{24}$'),
   CHECK ((status = 'ENCERRADO') = (encerrado_em IS NOT NULL))  -- status e data nunca discordam
+);
+
+CREATE TABLE incidente_alerta (                   -- todo alerta que alimentou o incidente: o 1º e os agrupados
+  alerta_id    CHAR(24) PRIMARY KEY,              -- ObjectId do alerta (MongoDB): um alerta, um incidente só
+  incidente_id INT UNSIGNED NOT NULL,
+  anexado_em   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (incidente_id) REFERENCES incidentes(id),
+  CHECK (alerta_id REGEXP '^[0-9a-f]{24}$')
 );
 
 CREATE TABLE incidente_ativo (                    -- N:N
@@ -192,7 +202,7 @@ CREATE TABLE schema_versao (                      -- a API e o motor recusam sub
   versao      SMALLINT UNSIGNED PRIMARY KEY,
   aplicada_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-INSERT INTO schema_versao (versao) VALUES (3);
+INSERT INTO schema_versao (versao) VALUES (4);
 
 -- D. Regras que valem para qualquer conta, até para quem escreve SQL direto no banco -----------------
 DELIMITER //

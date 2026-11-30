@@ -43,6 +43,7 @@ docker_process_sql --database=iosephus <<-EOSQL
 	GRANT SELECT ON iosephus.ativo_vulnerabilidade TO 'ios_api'@'%';
 	GRANT SELECT ON iosephus.incidente_ativo       TO 'ios_api'@'%';
 	GRANT SELECT ON iosephus.incidente_evidencia   TO 'ios_api'@'%';
+	GRANT SELECT ON iosephus.incidente_alerta      TO 'ios_api'@'%';
 	GRANT SELECT ON iosephus.schema_versao         TO 'ios_api'@'%';
 	GRANT SELECT, UPDATE (ultimo_uso_em) ON iosephus.coletores TO 'ios_api'@'%';
 	GRANT SELECT, INSERT ON iosephus.incidente_historico TO 'ios_api'@'%';
@@ -57,6 +58,7 @@ docker_process_sql --database=iosephus <<-EOSQL
 	GRANT SELECT ON iosephus.schema_versao   TO 'ios_motor'@'%';
 	GRANT SELECT, INSERT ON iosephus.incidentes          TO 'ios_motor'@'%';
 	GRANT SELECT, INSERT ON iosephus.incidente_ativo     TO 'ios_motor'@'%';
+	GRANT SELECT, INSERT ON iosephus.incidente_alerta    TO 'ios_motor'@'%';
 	GRANT SELECT, INSERT ON iosephus.incidente_evidencia TO 'ios_motor'@'%';
 	GRANT SELECT, INSERT ON iosephus.incidente_historico TO 'ios_motor'@'%';
 

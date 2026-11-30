@@ -31,7 +31,7 @@ db.createUser({ user: "ios_api", pwd: senhaApi, roles: [{ role: "iosephus_api", 
 db.createUser({ user: "ios_motor", pwd: senhaMotor, roles: [{ role: "iosephus_motor", db: "iosephus" }] });
 
 // meta: versão do schema. A API e o motor recusam subir num banco de outra versão
-db.meta.insertOne({ _id: "schema", versao: 3 });
+db.meta.insertOne({ _id: "schema", versao: 4 });
 
 // eventos: fato bruto, um envelope comum para qualquer fonte
 db.createCollection("eventos", {
@@ -57,7 +57,10 @@ db.createCollection("eventos", {
 db.eventos.createIndex({ evento_uid: 1 }, { unique: true });                           // reenvio do coletor não duplica
 db.eventos.createIndex({ organizacao_id: 1, ocorrido_em: -1 });                        // linha do tempo do cliente
 db.eventos.createIndex({ organizacao_id: 1, "rede.ip_origem": 1, ocorrido_em: -1 });   // pivô pelo IP atacante
-db.eventos.createIndex({ "fonte.tipo": 1, "dados.evento_id": 1, ocorrido_em: -1 });   // janela do motor de correlação
+// Motor: o gatilho procura logins que chegaram depois do checkpoint; a contagem olha a janela antes de cada um
+db.eventos.createIndex({ "ocsf.class_uid": 1, "ocsf.status_id": 1, recebido_em: 1 });
+db.eventos.createIndex({ organizacao_id: 1, "ocsf.src_endpoint.ip": 1, ativo_id: 1, "ocsf.class_uid": 1,
+                         "ocsf.status_id": 1, ocorrido_em: 1 });
 db.eventos.createIndex({ recebido_em: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 180 }); // TTL: 180 dias, para todos
 
 // evidencias: cópia do evento que virou prova, feita pelo motor antes do incidente nascer no MySQL.
@@ -81,7 +84,7 @@ db.evidencias.createIndex({ evento_id: 1 }, { unique: true });                  
 db.createCollection("alertas");
 db.alertas.createIndex({ organizacao_id: 1, status: 1, criado_em: -1 });               // fila de triagem
 db.alertas.createIndex({ status: 1, criado_em: 1 });                                   // reconciliação
-db.alertas.createIndex({ "regra.id": 1, organizacao_id: 1, "resumo.ip_origem": 1, ativo_id: 1, criado_em: -1 }); // deduplicação
+db.alertas.createIndex({ chave_dedup: 1 }, { unique: true });                         // dois motores, um alerta só
 
 // motor_estado: batimento do motor (hora do último ciclo completo, mostrada em /api/saude)
 db.createCollection("motor_estado");

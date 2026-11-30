@@ -7,7 +7,9 @@ INSERT INTO organizacoes (id, nome, cnpj, tipo) VALUES
  (1, 'Iosephus SOC', '12ABC34501DE35', 'PROVEDOR'),        -- CNPJ alfanumérico cabe no CHAR(14)
  (7, 'Prefeitura de Vale Verde', '11222333000181', 'CLIENTE');
 
+-- A política do provedor (organização 1) é o SLA padrão: vale para o cliente que ainda não tem a dele
 INSERT INTO politicas_sla VALUES
+ (1,'CRITICA',15,240),(1,'ALTA',60,720),(1,'MEDIA',240,2880),(1,'BAIXA',1440,10080),
  (7,'CRITICA',15,240),(7,'ALTA',60,720),(7,'MEDIA',240,2880),(7,'BAIXA',1440,10080);
 
 INSERT INTO perfis (id, nome) VALUES
@@ -34,8 +36,9 @@ INSERT INTO vulnerabilidades (id, cve_id, titulo, cvss) VALUES
 INSERT INTO ativo_vulnerabilidade (ativo_id, vulnerabilidade_id, detectada_em, prazo_correcao, varredura_id)
 VALUES (42, 311, '2026-11-10 02:47:10', '2026-11-17', '6af285ae5d2e8a41f0000412');
 
--- "tipo" diz ao motor qual detector usar; o resto são os parâmetros dele
+-- "tipo" diz ao motor qual detector usar; o resto são os parâmetros dele (validados em app.motor).
+-- A regra lê o corpo OCSF (Authentication, 3002): vale para RDP no Windows e para login no PostgreSQL.
 INSERT INTO regras_deteccao (id, nome, tecnica_mitre, severidade, condicao, versao, criada_por) VALUES
- (15, 'Força bruta RDP seguida de logon bem-sucedido', 'T1110.001', 'CRITICA',
-  '{"tipo": "forca_bruta_com_sucesso", "evento_falha": 4625, "evento_sucesso": 4624, "limiar_falhas": 20, "janela_min": 10}',
-  3, 5);
+ (15, 'Força bruta seguida de login bem-sucedido', 'T1110.001', 'CRITICA',
+  '{"tipo": "forca_bruta_com_sucesso", "classe_ocsf": 3002, "limiar_falhas": 20, "janela_min": 10}',
+  4, 5);

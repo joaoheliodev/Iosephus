@@ -173,16 +173,6 @@ def test_reconciliacao(ambiente, como_motor):
         # Idempotente: rodar de novo não muda nada
         assert motor.reconciliar() == {"promovidos": 0, "alertas_corrigidos": 0}
 
-    # Caso 2: cliente sem SLA para a severidade -> alerta fica SEM_SLA, nenhum incidente nasce
-    novo = dict(alerta)
-    novo.pop("_id")
-    novo.update(organizacao_id=1, status="NOVO", ativo_id=None,
-                criado_em=datetime.now(timezone.utc) - timedelta(minutes=5))
-    oid = m.alertas.insert_one(novo).inserted_id
-    with como_motor():
-        motor.reconciliar()
-    assert m.alertas.find_one({"_id": oid})["status"] == "SEM_SLA"
-
 
 def test_login_negado(ambiente):
     cliente, _ = ambiente
