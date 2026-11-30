@@ -1,0 +1,10 @@
+# Sobreposição para testes (./scripts/testar.sh e o CI). Use junto com o docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --wait mysql mongo
+# Publica os bancos só em 127.0.0.1, em portas altas para não colidir com bancos locais, e faz o
+# MongoDB conferir os vencimentos de TTL a cada segundo (o padrão é a cada minuto).
+services:
+  mysql:
+    ports: ["127.0.0.1:${TESTE_MYSQL_PORTA:-13306}:3306"]
+  mongo:
+    ports: ["127.0.0.1:${TESTE_MONGO_PORTA:-27117}:27017"]
+    command: ["--wiredTigerCacheSizeGB", "0.25", "--setParameter", "ttlMonitorSleepSecs=1"]

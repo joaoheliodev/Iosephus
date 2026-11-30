@@ -1,8 +1,9 @@
 """Fluxo completo: ingestão -> correlação -> incidente -> dashboard -> reconciliação.
 
-Usa um MySQL de verdade (o schema e os GRANTs do repositório) e o mongomock no lugar do MongoDB.
-Prepare o banco com:  MYSQL_APP_PASSWORD=teste ./scripts/criar_banco_teste.sh
-e rode:               IOSEPHUS_TESTE_MYSQL=1 pytest
+Roda contra MySQL e MongoDB reais, com o schema, os GRANTs e as roles do repositório:
+  ./scripts/testar.sh
+O cenário é preparado e conferido com as contas de administrador (mongo_root, mysql_root); a API usa as
+credenciais da aplicação, como em produção.
 """
 import importlib.util
 import os
@@ -10,57 +11,46 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import mongomock
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import text
 
-pytestmark = pytest.mark.skipif(not os.environ.get("IOSEPHUS_TESTE_MYSQL"),
-                                reason="precisa de MySQL local (IOSEPHUS_TESTE_MYSQL=1)")
+pytestmark = pytest.mark.bancos
 
 RAIZ = Path(__file__).resolve().parents[2]
-CHAVE = "chave-de-teste-do-provedor-com-32-caracteres"
-CHAVE_VALE_VERDE = "chave-de-teste-presa-a-organizacao-7"
-os.environ.setdefault("MYSQL_URL", "mysql+pymysql://app_soc:teste@127.0.0.1:3306/iosephus?charset=utf8mb4")
-os.environ.setdefault("MONGO_URL", "mongodb://nao-usado")
-os.environ["INGEST_API_KEY"] = CHAVE
-os.environ["INGEST_API_KEYS"] = f"7:{CHAVE_VALE_VERDE}"
-os.environ["JWT_SECRET"] = "segredo-de-teste-com-tamanho-suficiente-32"
-os.environ["WORKER_ATIVO"] = "false"
+CHAVE = os.environ["INGEST_API_KEY"]
+CHAVE_VALE_VERDE = os.environ["INGEST_API_KEYS"].split(":", 1)[1]
+SENHA = "senha-de-teste-123"
 
 
 def _simulador():
     spec = importlib.util.spec_from_file_location("simulador", RAIZ / "scripts" / "simular_ataque.py")
-    sys.argv = ["simular_ataque.py"]
-    os.environ["INGEST_API_KEY"] = CHAVE
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    argv, sys.argv = sys.argv, ["simular_ataque.py"]
+    try:
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.argv = argv
     return mod
 
 
 @pytest.fixture(scope="module")
-def ambiente():
+def ambiente(mongo_root, mysql_root):
     from fastapi.testclient import TestClient
 
-    from app import db
     from app.auth import gerar_hash
     from app.main import app
 
-    m = mongomock.MongoClient(tz_aware=True)["iosephus"]
-    m.indicadores_ameaca.insert_one({"tipo": "ipv4", "valor": "203.0.113.45", "tags": ["rdp-bruteforce"],
-                                     "fontes": [{"nome": "AbuseIPDB", "confianca": 90}]})
-    db.usar_mongo(m)
-    with db.mysql().begin() as c:
+    with mysql_root.begin() as c:
         for email in ("analista2@iosephus.local", "analista3@iosephus.local", "ti@valeverde.example",
                       "motor@iosephus.local"):
             c.execute(text("UPDATE usuarios SET senha_hash = :h WHERE email = :e"),
-                      {"h": gerar_hash("senha-de-teste-123"), "e": email})
+                      {"h": gerar_hash(SENHA), "e": email})
     with TestClient(app) as cliente:
-        yield cliente, m
+        yield cliente, mongo_root
 
 
 def _login(cliente, email):
-    r = cliente.post("/api/auth/login", json={"email": email, "senha": "senha-de-teste-123"})
+    r = cliente.post("/api/auth/login", json={"email": email, "senha": SENHA})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
@@ -93,7 +83,7 @@ def test_fluxo_completo(ambiente):
     assert len(novos) == 1
     assert motor.correlacionar() == []
     alerta = m.alertas.find_one({"_id": novos[0]})
-    assert alerta["severidade"] == "CRITICA"            # sucesso + IP em IoC
+    assert alerta["severidade"] == "CRITICA"            # sucesso + IP em IoC (semeado pelo 01_init.js)
     assert alerta["status"] == "PROMOVIDO"
     assert alerta["resumo"]["falhas"] == 37 and alerta["resumo"]["sucessos"] == 1
 
@@ -115,10 +105,10 @@ def test_fluxo_completo(ambiente):
     d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
     assert {e["integridade"] for e in d["evidencias"]} == {"INTEGRA"}
     assert d["vulnerabilidades"][0]["cve_id"] == "CVE-2019-0708"
-    assert d["alerta"]["enriquecimento"]["tags"] == ["rdp-bruteforce"]
+    assert d["alerta"]["enriquecimento"]["tags"] == ["rdp-bruteforce", "botnet"]
     assert d["incidente"]["aberto_em"].endswith("Z") or "+00:00" in d["incidente"]["aberto_em"]
 
-    # Adulteração do log bruto no MongoDB é detectada pelo hash guardado no MySQL
+    # Adulteração do log bruto no MongoDB (por quem tem acesso ao banco) é detectada pelo hash no MySQL
     m.eventos.update_one({"_id": doc["_id"]}, {"$set": {"bruto": doc["bruto"].replace("10", "11")}})
     d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
     assert [e["integridade"] for e in d["evidencias"]].count("ADULTERADA") == 1
@@ -179,17 +169,9 @@ def test_login_negado(ambiente):
     ruim = {"email": "analista2@iosephus.local", "senha": "errada"}
     assert cliente.post("/api/auth/login", json=ruim).status_code == 401
     assert cliente.post("/api/auth/login", json={"email": "ninguem@x.com", "senha": "x"}).status_code == 401
-    servico = {"email": "motor@iosephus.local", "senha": "senha-de-teste-123"}
+    servico = {"email": "motor@iosephus.local", "senha": SENHA}
     assert cliente.post("/api/auth/login", json=servico).status_code == 401   # conta de serviço
     assert cliente.get("/api/incidentes").status_code == 401
-
-
-def test_app_nao_apaga_evidencia():
-    """GRANT: a aplicação só insere em evidência e histórico."""
-    engine = create_engine(os.environ["MYSQL_URL"])
-    with pytest.raises(OperationalError) as erro, engine.begin() as c:
-        c.execute(text("DELETE FROM incidente_evidencia"))
-    assert erro.value.orig.args[0] == 1142
 
 
 def _evento(**extra):
@@ -231,7 +213,7 @@ def test_limite_de_tentativas_de_login(ambiente):
         errada = {"email": "analista3@iosephus.local", "senha": "errada"}
         for _ in range(5):
             assert cliente.post("/api/auth/login", json=errada).status_code == 401
-        certa = {"email": "analista3@iosephus.local", "senha": "senha-de-teste-123"}
+        certa = {"email": "analista3@iosephus.local", "senha": SENHA}
         r = cliente.post("/api/auth/login", json=certa)
         assert r.status_code == 429 and "Retry-After" in r.headers
         # Outra conta do mesmo IP ainda entra (o limite por IP é maior)

@@ -1,15 +1,7 @@
 """Proteções que não precisam de banco: configuração, chaves, limites e cabeçalhos."""
-import os
-
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-
-os.environ.setdefault("MYSQL_URL", "mysql+pymysql://app_soc:teste@127.0.0.1:3306/iosephus?charset=utf8mb4")
-os.environ.setdefault("MONGO_URL", "mongodb://nao-usado")
-os.environ.setdefault("INGEST_API_KEY", "chave-de-teste-do-provedor-com-32-caracteres")
-os.environ.setdefault("JWT_SECRET", "segredo-de-teste-com-tamanho-suficiente-32")
-os.environ.setdefault("WORKER_ATIVO", "false")
 
 BASE = {"mysql_url": "mysql+pymysql://x", "mongo_url": "mongodb://x",
         "ingest_api_key": "p" * 32, "jwt_secret": "j" * 32}

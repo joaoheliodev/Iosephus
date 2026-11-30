@@ -32,12 +32,6 @@ def mongo() -> Database:
     return _mongo
 
 
-def usar_mongo(db: Database) -> None:
-    """Troca o banco do MongoDB (usado pelos testes)."""
-    global _mongo
-    _mongo = db
-
-
 def utc(dt: datetime | None) -> datetime | None:
     """O MySQL devolve DATETIME sem fuso; aqui tudo é UTC."""
     if dt is None:
