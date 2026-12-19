@@ -9,3 +9,5 @@ cryptography>=43
 pymongo==4.20.*
 argon2-cffi==23.1.*
 PyJWT==2.15.*
+# Só o coletor do CloudWatch usa (filter_log_events); a API e o motor não chamam a AWS
+boto3==1.45.*

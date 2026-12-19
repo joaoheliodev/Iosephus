@@ -9,3 +9,5 @@ infra/.venv/
 node_modules/
 .env.teste
 .env.fumaca
+# Configuração local do coletor do CloudWatch (copie de coletores/fontes.exemplo.json)
+coletores/fontes.json
