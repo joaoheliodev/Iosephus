@@ -5,7 +5,7 @@
 --     < db/mysql/04_regras_banco_de_dados.sql
 --
 -- Para mudar uma regra depois, suba a versão junto (o alerta guarda a versão que o disparou):
---   UPDATE regras_deteccao SET condicao = JSON_SET(condicao, '$.limiar', 5), versao = versao + 1 WHERE id = 22;
+--   UPDATE regras_deteccao SET condicao = JSON_SET(condicao, '$.limiar', 5), versao = versao + 1 WHERE id = 23;
 --
 -- Os tipos (evento_unico, limiar_por_ip) e os campos de cada um estão em api/app/motor.py.
 SET NAMES utf8mb4;

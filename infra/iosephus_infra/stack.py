@@ -91,7 +91,7 @@ class IosephusStack(Stack):
         # Código do repositório vai para o S3 como asset (funciona com repo privado)
         codigo = s3_assets.Asset(self, "Codigo", path=str(RAIZ_DO_REPO), exclude=[
             "infra", ".git", ".github", ".env", ".env.*", "**/__pycache__", "**/.pytest_cache",
-            "**/.venv", "**/venv", "api/tests", "**/node_modules"])
+            "**/.venv", "**/venv", "api/tests", "**/node_modules", "coletores/fontes.json"])
         parametro = ssm.StringParameter(self, "CodigoS3", parameter_name=PARAMETRO_CODIGO,
                                         string_value=codigo.s3_object_url,
                                         description="Pacote do código que a EC2 instala")

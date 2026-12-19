@@ -43,9 +43,11 @@ docker compose exec mysql mysql -uroot -p iosephus
 Dentro do MySQL, cadastre a organização, as quatro políticas de SLA e os dois ativos. Os nomes, IPs e o marcador de CNPJ abaixo são fictícios — **substitua `'<CNPJ, 14 caracteres>'` pelos 14 caracteres alfanuméricos reais (sem pontuação)** antes de rodar:
 
 ```sql
--- 1. Organização (coluna cnpj: CHAR(14) NOT NULL UNIQUE; tipo: 'PROVEDOR' ou 'CLIENTE')
+-- 1. Organização (coluna cnpj: CHAR(14) NOT NULL UNIQUE; tipo: 'PROVEDOR' ou 'CLIENTE').
+--    pequeno_porte_lgpd = TRUE só se a fazenda for agente de tratamento de pequeno porte na LGPD
+--    (os prazos da ANPD contam em dobro). Na dúvida, deixe FALSE, que é o prazo mais curto.
 INSERT INTO organizacoes (nome, cnpj, tipo, pequeno_porte_lgpd)
-VALUES ('Fazenda Exemplo', '<CNPJ, 14 caracteres>', 'CLIENTE', TRUE);
+VALUES ('Fazenda Exemplo', '<CNPJ, 14 caracteres>', 'CLIENTE', FALSE);
 
 SET @org_id = LAST_INSERT_ID();
 
@@ -88,7 +90,7 @@ O comando imprime a chave (`ios_<id>_<segredo>`) **uma única vez** na saída pa
 
 ### 5.1 Arquivo `fontes.json`
 
-Na EC2, coloque o arquivo de configuração **fora** de `/opt/iosephus/app` (por exemplo, em `/opt/iosephus/fontes.json`), para que futuras atualizações de código não o substituam. Copie o modelo do repositório e dê leitura ao usuário do container (`uid 10001`):
+Na EC2, coloque o arquivo de configuração **fora** de `/opt/iosephus/app` (por exemplo, em `/opt/iosephus/fontes.json`). O `atualizar.sh` também leva para o código novo um `app/coletores/fontes.json` que já exista, mas fora da pasta do código ele não depende disso. Copie o modelo do repositório e dê leitura ao usuário do container (`uid 10001`):
 
 ```bash
 cp /opt/iosephus/app/coletores/fontes.exemplo.json /opt/iosephus/fontes.json
@@ -146,12 +148,10 @@ AWS_REGION=sa-east-1
 COLETOR_FONTES_ARQUIVO=/opt/iosephus/fontes.json
 ```
 
-O `coletor_cloudwatch.py` também entende duas variáveis de ajuste (valores usados por padrão hoje):
+Duas variáveis opcionais ajustam o ritmo do coletor (o `docker-compose.yml` repassa as duas para o container):
 
 - `COLETOR_INTERVALO_S`: intervalo em segundos entre ciclos de leitura (padrão `60`).
 - `COLETOR_SOBREPOSICAO_MIN`: quantos minutos antes do último ponto cada ciclo relê para cobrir logs atrasados do CloudWatch (padrão `15`). Não gera duplicatas porque cada linha vai com `id_origem` baseado no `eventId` do CloudWatch.
-
-> **Observação:** no `docker-compose.yml` atual, `COLETOR_INTERVALO_S` e `COLETOR_SOBREPOSICAO_MIN` ainda não são repassadas do `.env` para o container; o coletor roda com os padrões (`60` s e `15` min). Veja a seção [Para o Claude conferir](#para-o-claude-conferir).
 
 Garanta a permissão do `.env`, replique-o para `/opt/iosephus/app/.env` (se não for rodar o `atualizar.sh` do passo 7 em seguida) e suba o coletor:
 
@@ -164,17 +164,17 @@ docker compose up -d
 
 ## 6. Dar permissão no CDK
 
-No seu computador, dentro de `infra/` (com o ambiente virtual ativado), rode o `cdk deploy` mantendo **a mesma `ami_id`** da instância já implantada e passando os dois grupos de log em `coletor_grupos_logs` (separados por vírgula, com `:*` no fim do ARN para cobrir os streams):
+No seu computador, dentro de `infra/` (com o ambiente virtual ativado), repita o `cdk deploy` **com as mesmas opções `-c` do primeiro deploy** (a mesma `ami_id`, senão a EC2 é trocada) e acrescente os dois grupos de log em `coletor_grupos_logs` (separados por vírgula, com `:*` no fim do ARN para cobrir os streams):
 
 ```bash
 cd infra
-npx aws-cdk@2 deploy \
-  -c ami_id=$(cat cdk.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["context"]["ami_id"])') \
-  -c email_alerta=SEU@EMAIL \
+npx aws-cdk@2 deploy -c ami_id=$AMI -c email_alerta=SEU@EMAIL \
   -c coletor_grupos_logs="arn:aws:logs:sa-east-1:123456789012:log-group:/aws/rds/instance/agrogestor-db/audit:*,arn:aws:logs:sa-east-1:123456789012:log-group:/agrogestor/campo/seguranca:*"
 ```
 
 Troque `123456789012` pelo ID da sua conta AWS, `sa-east-1` pela região e `agrogestor-db` pelo identificador real do RDS. Esse contexto adiciona ao papel IAM da EC2 apenas a ação `logs:FilterLogEvents` nesses grupos específicos.
+
+> **Atenção:** o CDK não guarda o `-c` de um deploy para o outro. Um `cdk deploy` futuro **sem** `coletor_grupos_logs` tira a permissão, e o coletor passa a receber `AccessDeniedException`. Passe sempre a opção (ou guarde-a no seu `cdk.json` local, sem fazer commit dele com o ID da conta).
 
 > **Limitação:** o `coletor_grupos_logs` só funciona quando o RDS/CloudWatch e o Iosephus estão na **mesma conta da AWS**. Se estiverem em contas diferentes, será preciso configurar outro mecanismo de acesso entre contas (não implementado no stack CDK atual).
 
@@ -240,7 +240,7 @@ UPDATE regras_deteccao
    A coluna de uso deve deixar de mostrar `nunca usado` assim que o primeiro lote chegar.
 
 3. **Teste de ponta a ponta**:
-   - **Celular (regra 24)**: erre o PIN **10 vezes em até 15 minutos** no mesmo aparelho/IP (lembrando que o AgroGestor bloqueia o usuário após 5 erros — pode testar com dois trabalhadores ou esperar o bloqueio acabar).
+   - **Celular (regra 24)**: com um usuário de teste, erre o PIN **10 vezes em até 15 minutos** no mesmo aparelho. O AgroGestor bloqueia o usuário no 5º erro, mas as tentativas seguintes também entram no log como `login_falhou` (motivo `bloqueado` ou `travado`) e contam para a regra. Não use a conta de um trabalhador de verdade, porque ela pode ficar travada até o administrador dar um PIN novo.
    - **Banco (regra 23)**: de uma máquina com acesso à porta 3306 do RDS, tente conectar com a senha errada **10 vezes em até 10 minutos**.
    - Abra o painel SOC (`TunelDashboard` → `http://localhost:8000`) e aguarde até cerca de 1 a 2 minutos (ciclo do coletor + ciclo de 30 s do motor): o incidente deve aparecer com as evidências íntegras.
 
@@ -256,12 +256,3 @@ UPDATE regras_deteccao
 | `ResourceNotFoundException` nos logs | `regiao` errada ou nome do `grupo` no `fontes.json` não existe ainda no CloudWatch Logs. |
 | `AccessDeniedException` ao chamar `FilterLogEvents` | Falta a permissão `-c coletor_grupos_logs=...` no `cdk deploy` (passo 6), o ARN não tem `:*` no fim, ou o RDS está em outra conta da AWS. |
 | Coletor ficou parado ou a API caiu | Não há perda imediata: o ponto de leitura fica salvo no volume Docker `coletor-estado` (`/estado/cloudwatch.json`) e só avança depois que a API confirma o lote (`201`). Ao voltar, o coletor retoma de onde parou com sobreposição de 15 min, sem duplicar eventos (graças ao `id_origem`). |
-
-## Para o Claude conferir
-
-Pontos encontrados durante a leitura do código que não foram alterados por esta tarefa (só documentação):
-
-1. **`docker-compose.yml` (`coletor-cloudwatch`)**: `api/app/coletor_cloudwatch.py` lê `COLETOR_INTERVALO_S` e `COLETOR_SOBREPOSICAO_MIN`, mas o serviço `coletor-cloudwatch` não repassa essas duas variáveis em `environment:`.
-2. **`scripts/atualizar_ec2.sh`**: ao trocar `/opt/iosephus/app` por `app.novo`, preserva o `.env`, mas não preserva `./coletores/fontes.json`. Se o usuário não definir `COLETOR_FONTES_ARQUIVO=/opt/iosephus/fontes.json`, uma atualização seguinte apaga o arquivo local.
-3. **`infra/iosephus_infra/stack.py` (`s3_assets.Asset`)**: `coletores/fontes.json` está no `.gitignore`, mas não está na lista `exclude` do asset S3 (se alguém tiver o arquivo local ao rodar `cdk deploy`, ele sobe no pacote).
-4. **`db/mysql/04_regras_banco_de_dados.sql` (linha 8)**: o exemplo comentado de `UPDATE` altera `'$.limiar'` com `WHERE id = 22`, mas a regra `22` é `evento_unico` (não tem `limiar`); as regras com `limiar` são `23`, `24` e `26`.
