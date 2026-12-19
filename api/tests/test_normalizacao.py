@@ -1,5 +1,7 @@
 """Parsers de log -> corpo OCSF (sem banco)."""
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from app.normalizacao import normalizar
 
@@ -61,3 +63,156 @@ def test_linha_desconhecida_ou_quebrada():
     assert _pg("linha em formato desconhecido") is None
     assert _pg(f"{PREFIXO}LOG:  checkpoint starting: time") is None
     assert _pg(f'{PREFIXO}LOG:  AUDIT: SESSION,"aspas sem fim') is None   # o parser falha, a ingestão não
+
+
+# ---------------------------------------------------------------------------
+# MySQL e MariaDB: plugin de auditoria (server_audit), o que o RDS para MySQL usa
+# ---------------------------------------------------------------------------
+AMOSTRA_MARIADB = Path(__file__).parent / "amostras" / "mariadb-server_audit.log"
+
+
+def _my(linha: str) -> dict | None:
+    return normalizar({"fonte": {"tipo": "banco_dados", "produto": "MySQL 8.0", "formato": "mysql-audit"},
+                       "ocorrido_em": QUANDO, "bruto": linha})
+
+
+def _amostra() -> list[str]:
+    return AMOSTRA_MARIADB.read_text(encoding="utf-8").splitlines()
+
+
+def test_mysql_amostra_real_do_mariadb_toda_reconhecida():
+    """Linhas gravadas por um MariaDB 11.4 de verdade: toda linha vira OCSF, menos o DISCONNECT."""
+    for linha in _amostra():
+        corpo = _my(linha)
+        if ",DISCONNECT," in linha:
+            assert corpo is None, linha
+        else:
+            assert corpo is not None, linha
+            assert corpo["metadata"]["parser"] == "mysql-audit@1"
+
+
+def test_mysql_login_pela_rede():
+    linhas = [l for l in _amostra() if ",172.17.0.3," in l and "CONNECT" in l and "DISCONNECT" not in l]
+    corpos = [_my(l) for l in linhas]
+    assert [(c["class_uid"], c["status_id"]) for c in corpos] == [(3002, 2)] * 3 + [(3002, 1), (3002, 2)]
+    assert corpos[0]["src_endpoint"] == {"ip": "172.17.0.3"} and corpos[0]["user"]["name"] == "app"
+    assert corpos[0]["time"] == datetime(2026, 12, 19, 21, 34, 42, tzinfo=timezone.utc)   # sem fuso: UTC
+    assert corpos[-1]["user"]["name"] == "naoexiste" and corpos[-1]["unmapped"]["codigo_retorno"] == 1045
+
+
+def test_mysql_privilegio_conta_e_sabotagem():
+    por_comando = {}
+    for linha in _amostra():
+        corpo = _my(linha)
+        if corpo and corpo["class_uid"] != 3002:
+            por_comando.setdefault(corpo["unmapped"]["comando"], corpo)
+    assert (por_comando["GRANT"]["class_uid"], por_comando["GRANT"]["activity_id"]) == (3005, 1)
+    assert (por_comando["REVOKE"]["class_uid"], por_comando["REVOKE"]["activity_id"]) == (3005, 2)
+    assert (por_comando["CREATE USER"]["class_uid"], por_comando["CREATE USER"]["activity_id"]) == (3001, 1)
+    assert (por_comando["DROP USER"]["class_uid"], por_comando["DROP USER"]["activity_id"]) == (3001, 6)
+    assert por_comando["RENAME USER"]["class_uid"] == 3001
+    for cmd, tabela in [("DROP TABLE", "aplicacao"), ("TRUNCATE TABLE", "aplicacao")]:
+        assert (por_comando[cmd]["class_uid"], por_comando[cmd]["activity_id"]) == (6005, 7)
+        assert por_comando[cmd]["table"]["name"] == tabela
+    assert (por_comando["DROP DATABASE"]["class_uid"], por_comando["DROP DATABASE"]["activity_id"]) == (6005, 7)
+    assert por_comando["CREATE TABLE"]["activity_id"] == 6
+    assert por_comando["GRANT"]["actor"]["user"]["name"] == "root"
+    assert por_comando["GRANT"]["src_endpoint"] == {"ip": None, "hostname": "localhost"}  # socket: sem IP
+
+
+def test_mysql_consulta_com_virgula_aspas_barra_e_quebra_de_linha():
+    [linha] = [l for l in _amostra() if "CREATE TABLE t2" in l]
+    corpo = _my(linha)
+    assert corpo["query_info"]["query_string"] == "CREATE TABLE t2 (obs VARCHAR(40) DEFAULT 'it''s, a\\\\b\nmulti')"
+    assert corpo["unmapped"]["codigo_retorno"] == 0 and corpo["table"]["name"] == "t2"
+
+
+def test_mysql_comando_recusado_pelo_banco_e_falha():
+    [linha] = [l for l in _amostra() if "naoexiste\\'" in l]
+    corpo = _my(linha)
+    assert (corpo["class_uid"], corpo["status_id"]) == (3005, 2) and corpo["unmapped"]["codigo_retorno"] == 1133
+
+
+def test_mysql_formato_do_rds_com_tipo_de_conexao():
+    """O RDS acrescenta um 11º campo, o tipo de conexão."""
+    ok = _my("20261219 21:40:00,ip-10-0-1-5,admin,10.0.1.25,31,0,CONNECT,agrogestor,,0,SSL/TLS")
+    assert (ok["class_uid"], ok["status_id"]) == (3002, 1) and ok["unmapped"]["tipo_conexao"] == "SSL/TLS"
+    assert ok["src_endpoint"] == {"ip": "10.0.1.25"} and ok["database"] == {"name": "agrogestor"}
+    falha = _my("20261219 21:40:01,ip-10-0-1-5,admin,203.0.113.9,32,0,FAILED_CONNECT,,,1045,TCP/IP")
+    assert falha["status_id"] == 2 and falha["database"] == {"name": None}
+    grant = _my("20261219 21:40:02,ip-10-0-1-5,admin,10.0.1.25,31,7,QUERY,agrogestor,"
+                "'GRANT ALL ON *.* TO \\'app\\'@\\'%\\'',0,SSL/TLS")
+    assert grant["unmapped"]["comando"] == "GRANT" and grant["query_info"]["query_string"] == "GRANT ALL ON *.* TO 'app'@'%'"
+
+
+def test_mysql_comando_olha_o_objeto_e_nao_a_segunda_palavra():
+    from app.normalizacao.mysql_audit import comando
+    assert comando("CREATE OR REPLACE USER x") == "CREATE USER"
+    assert comando("CREATE DEFINER=`user`@`%` PROCEDURE p() SELECT 1") == "CREATE PROCEDURE"
+    assert comando("/* limpeza */ drop  schema if exists lixo") == "DROP DATABASE"
+    assert comando("TRUNCATE aplicacao") == "TRUNCATE TABLE"
+    assert comando("DROP TEMPORARY TABLE t") == "DROP TEMPORARY TABLE"   # some sozinha: não é sabotagem
+    assert comando("SET PASSWORD FOR 'app'@'%' = PASSWORD('x')") == "SET PASSWORD"
+    assert comando("delete from aplicacao where id = 1") == "DELETE"
+    assert comando("") == ""
+
+
+def test_mysql_troca_de_senha():
+    corpo = _my("20261219 21:40:03,ip-10-0-1-5,admin,10.0.1.25,31,8,QUERY,agrogestor,"
+                "'ALTER USER \\'app\\'@\\'%\\' IDENTIFIED BY *****',0")
+    assert (corpo["class_uid"], corpo["activity_id"]) == (3001, 3)
+
+
+def test_mysql_linha_quebrada_ou_de_outro_formato():
+    assert _my("linha qualquer") is None
+    assert _my("20261219 21:40:03,host,u,h,1,2,QUERY,db,'aspas sem fim,0") is None
+    assert _my("data-errada,host,u,h,1,0,CONNECT,,,0") is None
+    assert _my("20261219 21:40:03,host,u,h,1,0,CONNECT,,,sem-codigo") is None
+
+
+# ---------------------------------------------------------------------------
+# AgroGestor: log de segurança do servidor do celular
+# ---------------------------------------------------------------------------
+def _agro(linha: dict | str) -> dict | None:
+    bruto = linha if isinstance(linha, str) else json.dumps(linha)
+    return normalizar({"fonte": {"tipo": "autenticacao", "produto": "AgroGestor", "formato": "agrogestor-campo"},
+                       "ocorrido_em": QUANDO, "bruto": bruto})
+
+
+def test_agrogestor_login():
+    falha = _agro({"quando": "2026-12-19T21:30:01.123Z", "origem": "agrogestor-campo", "evento": "login_falhou",
+                   "motivo": "pin_errado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador",
+                   "ip": "189.1.2.3"})
+    assert (falha["class_uid"], falha["activity_id"], falha["status_id"]) == (3002, 1, 2)
+    assert falha["user"] == {"name": "Maria", "uid": "7"} and falha["src_endpoint"] == {"ip": "189.1.2.3"}
+    assert falha["unmapped"]["motivo"] == "pin_errado" and falha["metadata"]["parser"] == "agrogestor-campo@1"
+    assert falha["time"] == datetime(2026, 12, 19, 21, 30, 1, 123000, tzinfo=timezone.utc)
+    ok = _agro({"evento": "login_ok", "usuario": "Maria", "ip": "189.1.2.3"})
+    assert ok["status_id"] == 1 and ok["time"] == QUANDO   # sem "quando": a hora do envelope
+
+
+def test_agrogestor_conta():
+    troca = _agro({"evento": "pin_trocado", "usuario_id": 7, "usuario": "Maria", "por_id": 1, "por": "joao",
+                   "ip": "10.0.0.5"})
+    assert (troca["class_uid"], troca["activity_id"]) == (3001, 3)
+    assert troca["actor"]["user"] == {"name": "joao", "uid": "1"} and troca["user"]["name"] == "Maria"
+    assert _agro({"evento": "conta_criada", "usuario": "Zé", "por": "terminal"})["activity_id"] == 1
+    assert _agro({"evento": "usuario_bloqueado", "usuario": "Zé"})["activity_id"] == 9
+
+
+def test_agrogestor_entrada_estranha():
+    assert _agro("não é json") is None
+    assert _agro("[1, 2]") is None
+    assert _agro({"evento": "lancamento_aprovado"}) is None         # evento que o leitor não conhece
+    corpo = _agro({"evento": "login_falhou", "ip": "999.1.1.1", "usuario": {"x": 1}, "papel": "a" * 500})
+    assert corpo["src_endpoint"] == {"ip": None} and corpo["user"]["name"] is None
+    assert len(corpo["unmapped"]["papel"]) == 120
+
+
+def test_todo_parser_tem_formato_aceito_na_ingestao():
+    from typing import get_args
+
+    from app.ingestao import Fonte
+    from app.normalizacao import PARSERS
+    aceitos = set(get_args(Fonte.model_fields["formato"].annotation)[0].__args__)
+    assert aceitos == set(PARSERS)

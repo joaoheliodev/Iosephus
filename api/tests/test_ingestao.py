@@ -78,6 +78,25 @@ def test_reenvio_do_mesmo_lote_nao_duplica(cliente_api, novo_coletor, mongo_root
     assert _enviar(cliente_api, outro, lote, lote_id="lote-0001").json()["recebidos"] == 3
 
 
+def test_id_de_origem_nao_duplica_nem_em_outro_lote(cliente_api, novo_coletor, mongo_root):
+    """Quem lê o CloudWatch com sobreposição manda o mesmo evento em lotes diferentes: entra uma vez só."""
+    chave = novo_coletor()
+    a = [_evento(bruto="linha a", id_origem="3700000000000000000000000001"),
+         _evento(bruto="linha b", id_origem="3700000000000000000000000002")]
+    assert _enviar(cliente_api, chave, a, lote_id="cw-1").json()["recebidos"] == 2
+    b = [_evento(bruto="linha b", id_origem="3700000000000000000000000002"),
+         _evento(bruto="linha c", id_origem="3700000000000000000000000003")]
+    r = _enviar(cliente_api, chave, b, lote_id="cw-2").json()
+    assert (r["recebidos"], r["duplicados"]) == (1, 1)
+    docs = list(mongo_root.eventos.find({"coletor_id": _id(chave)}))
+    assert sorted(d["bruto"] for d in docs) == ["linha a", "linha b", "linha c"]
+    doc = next(d for d in docs if d["bruto"] == "linha c")
+    assert doc["id_origem"] == "3700000000000000000000000003" and doc["hash_evento"] == hash_evento(doc)
+    # O mesmo id vindo de outro coletor é outro evento; id com caractere estranho é recusado
+    assert _enviar(cliente_api, novo_coletor(), b).json()["recebidos"] == 2
+    assert _enviar(cliente_api, chave, [_evento(id_origem='{"$ne": 1}')]).status_code == 422
+
+
 def test_relogio_do_coletor(cliente_api, novo_coletor):
     """Data no futuro (relógio adiantado, ou eventos plantados) e mais antiga que a retenção: 422."""
     chave = novo_coletor()

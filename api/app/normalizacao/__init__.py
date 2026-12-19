@@ -9,11 +9,12 @@ Os números de classe e de atividade vêm do OCSF; confira em schema.ocsf.io par
 """
 import logging
 
-from . import postgresql, windows
+from . import agrogestor, mysql_audit, postgresql, windows
 
 log = logging.getLogger("iosephus.normalizacao")
 VERSAO_OCSF = "1.3.0"
-PARSERS = {"windows-security": windows, "postgresql": postgresql}
+PARSERS = {"windows-security": windows, "postgresql": postgresql, "mysql-audit": mysql_audit,
+           "agrogestor-campo": agrogestor}
 
 
 def normalizar(evento: dict) -> dict | None:

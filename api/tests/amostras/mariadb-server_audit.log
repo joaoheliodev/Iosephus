@@ -1,0 +1,56 @@
+20261219 21:34:29,b4f5c6db7e93,root,localhost,3,0,FAILED_CONNECT,,,1045
+20261219 21:34:29,b4f5c6db7e93,root,localhost,3,0,DISCONNECT,,,0
+20261219 21:34:30,b4f5c6db7e93,root,localhost,4,0,CONNECT,mysql,,0
+20261219 21:34:30,b4f5c6db7e93,root,localhost,4,0,DISCONNECT,mysql,,0
+20261219 21:34:30,b4f5c6db7e93,root,localhost,5,0,CONNECT,mysql,,0
+20261219 21:34:30,b4f5c6db7e93,root,localhost,5,0,DISCONNECT,mysql,,0
+20261219 21:34:30,b4f5c6db7e93,root,localhost,6,0,FAILED_CONNECT,,,1045
+20261219 21:34:30,b4f5c6db7e93,root,localhost,6,0,DISCONNECT,,,0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,0,CONNECT,mysql,,0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2477,QUERY,mysql,'DROP USER IF EXISTS root@\'127.0.0.1\', root@\'::1\'',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2478,QUERY,mysql,'DROP USER IF EXISTS root@\'b4f5c6db7e93\'',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2480,QUERY,mysql,'CREATE USER \'root\'@\'%\' IDENTIFIED BY *****',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2481,QUERY,mysql,'GRANT ALL ON *.* TO \'root\'@\'%\' WITH GRANT OPTION',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2482,QUERY,mysql,'GRANT PROXY ON \'\'@\'%\' TO \'root\'@\'%\' WITH GRANT OPTION',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2483,QUERY,mysql,'CREATE USER IF NOT EXISTS healthcheck@\'127.0.0.1\' IDENTIFIED BY *****',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2485,QUERY,mysql,'GRANT USAGE ON *.* TO healthcheck@\'127.0.0.1\'',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2486,QUERY,mysql,'CREATE USER IF NOT EXISTS healthcheck@\'::1\' IDENTIFIED BY *****',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2488,QUERY,mysql,'GRANT USAGE ON *.* TO healthcheck@\'::1\'',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2489,QUERY,mysql,'CREATE USER IF NOT EXISTS healthcheck@\'localhost\' IDENTIFIED BY *****',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2491,QUERY,mysql,'GRANT USAGE ON *.* TO healthcheck@\'localhost\'',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,2493,QUERY,mysql,'CREATE DATABASE IF NOT EXISTS `agrogestor`',0
+20261219 21:34:31,b4f5c6db7e93,root,localhost,7,0,DISCONNECT,mysql,,0
+20261219 21:34:33,b4f5c6db7e93,root,localhost,3,0,CONNECT,,,0
+20261219 21:34:33,b4f5c6db7e93,root,localhost,3,0,DISCONNECT,,,0
+20261219 21:34:42,b4f5c6db7e93,root,localhost,4,0,CONNECT,agrogestor,,0
+20261219 21:34:42,b4f5c6db7e93,root,localhost,4,3,QUERY,agrogestor,'CREATE USER \'app\'@\'%\' IDENTIFIED BY *****',0
+20261219 21:34:42,b4f5c6db7e93,root,localhost,4,4,QUERY,agrogestor,'GRANT SELECT, INSERT, UPDATE ON agrogestor.* TO \'app\'@\'%\'',0
+20261219 21:34:42,b4f5c6db7e93,root,localhost,4,5,QUERY,agrogestor,'CREATE TABLE insumo (id INT PRIMARY KEY, nome VARCHAR(50))',0
+20261219 21:34:42,b4f5c6db7e93,root,localhost,4,6,QUERY,agrogestor,'CREATE TABLE aplicacao (id INT, obs TEXT)',0
+20261219 21:34:42,b4f5c6db7e93,root,localhost,4,0,DISCONNECT,agrogestor,,0
+20261219 21:34:42,b4f5c6db7e93,app,172.17.0.3,5,0,FAILED_CONNECT,,,1045
+20261219 21:34:42,b4f5c6db7e93,app,172.17.0.3,5,0,DISCONNECT,,,0
+20261219 21:34:42,b4f5c6db7e93,app,172.17.0.3,6,0,FAILED_CONNECT,,,1045
+20261219 21:34:42,b4f5c6db7e93,app,172.17.0.3,6,0,DISCONNECT,,,0
+20261219 21:34:43,b4f5c6db7e93,app,172.17.0.3,7,0,FAILED_CONNECT,,,1045
+20261219 21:34:43,b4f5c6db7e93,app,172.17.0.3,7,0,DISCONNECT,,,0
+20261219 21:34:43,b4f5c6db7e93,app,172.17.0.3,8,0,CONNECT,agrogestor,,0
+20261219 21:34:43,b4f5c6db7e93,app,172.17.0.3,8,0,DISCONNECT,agrogestor,,0
+20261219 21:34:43,b4f5c6db7e93,naoexiste,172.17.0.3,9,0,FAILED_CONNECT,,,1045
+20261219 21:34:43,b4f5c6db7e93,naoexiste,172.17.0.3,9,0,DISCONNECT,,,0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,0,CONNECT,agrogestor,,0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,10,QUERY,agrogestor,'ALTER TABLE aplicacao ADD COLUMN x INT',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,11,QUERY,agrogestor,'TRUNCATE aplicacao',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,12,QUERY,agrogestor,'DROP TABLE IF EXISTS `aplicacao`',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,15,QUERY,agrogestor,'REVOKE INSERT ON agrogestor.* FROM \'app\'@\'%\'',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,16,QUERY,agrogestor,'RENAME USER \'app\'@\'%\' TO \'app2\'@\'%\'',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,17,QUERY,agrogestor,'DROP USER \'app2\'@\'%\'',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,18,QUERY,agrogestor,'CREATE DATABASE lixo',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,19,QUERY,agrogestor,'DROP DATABASE lixo',0
+20261219 21:34:43,b4f5c6db7e93,root,localhost,10,0,DISCONNECT,agrogestor,,0
+20261219 21:34:44,b4f5c6db7e93,root,localhost,11,0,CONNECT,agrogestor,,0
+20261219 21:34:44,b4f5c6db7e93,root,localhost,11,21,QUERY,agrogestor,'CREATE TABLE t2 (obs VARCHAR(40) DEFAULT \'it\'\'s, a\\\\b\nmulti\')',0
+20261219 21:34:44,b4f5c6db7e93,root,localhost,11,0,DISCONNECT,agrogestor,,0
+20261219 21:34:44,b4f5c6db7e93,root,localhost,12,0,CONNECT,agrogestor,,0
+20261219 21:34:44,b4f5c6db7e93,root,localhost,12,23,QUERY,agrogestor,'GRANT ALL ON *.* TO \'naoexiste\'@\'%\'',1133
+20261219 21:34:44,b4f5c6db7e93,root,localhost,12,0,DISCONNECT,agrogestor,,0

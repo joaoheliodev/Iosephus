@@ -1,0 +1,63 @@
+"""AgroGestor: o log de segurança do servidor do celular (logs/seguranca.log), uma linha JSON por evento.
+
+O banco do AgroGestor não vê o PIN do celular (o servidor entra no MySQL com uma conta só), então quem
+chuta PIN só aparece neste log. Os campos são os que o AgroGestor grava (lib/logs/registro_seguranca.dart):
+
+  {"quando": "2026-12-19T21:30:01.123Z", "origem": "agrogestor-campo", "evento": "login_falhou",
+   "motivo": "pin_errado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador", "ip": "189.1.2.3"}
+  {"quando": "...", "evento": "pin_trocado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador",
+   "por_id": 1, "por": "joao", "ip": "10.0.0.5"}
+
+Nunca vem PIN nem senha. Evento desconhecido entra só com o bruto.
+"""
+import ipaddress
+import json
+from datetime import datetime, timezone
+
+VERSAO = 1
+LOGIN = {"login_ok": 1, "login_falhou": 2}                       # Authentication 3002: status_id
+CONTA = {"conta_criada": 1, "pin_trocado": 3, "usuario_bloqueado": 9}  # Account Change 3001: activity_id
+TEXTO_MAX = 120
+
+
+def _texto(valor) -> str | None:
+    if valor is None or isinstance(valor, (dict, list)):
+        return None
+    return str(valor)[:TEXTO_MAX]
+
+
+def _ip(valor) -> str | None:
+    try:
+        return str(ipaddress.ip_address(str(valor)))
+    except ValueError:
+        return None
+
+
+def _hora(valor, reserva):
+    try:
+        quando = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+    except ValueError:
+        return reserva
+    return quando.replace(tzinfo=timezone.utc) if quando.tzinfo is None else quando.astimezone(timezone.utc)
+
+
+def normalizar(evento: dict) -> dict | None:
+    try:
+        d = json.loads(evento.get("bruto") or "")
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    tipo = d.get("evento")
+    base = {"time": _hora(d.get("quando"), evento.get("ocorrido_em")),
+            "src_endpoint": {"ip": _ip(d.get("ip"))},
+            "unmapped": {"evento": _texto(tipo), "motivo": _texto(d.get("motivo")), "papel": _texto(d.get("papel"))}}
+    alvo = {"name": _texto(d.get("usuario")), "uid": _texto(d.get("usuario_id"))}
+    if tipo in LOGIN:
+        return base | {"class_uid": 3002, "activity_id": 1, "status_id": LOGIN[tipo], "user": alvo}
+    if tipo in CONTA:
+        corpo = base | {"class_uid": 3001, "activity_id": CONTA[tipo], "status_id": 1, "user": alvo}
+        if d.get("por") is not None:
+            corpo["actor"] = {"user": {"name": _texto(d.get("por")), "uid": _texto(d.get("por_id"))}}
+        return corpo
+    return None
