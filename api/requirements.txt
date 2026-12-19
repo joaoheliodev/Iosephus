@@ -3,7 +3,7 @@
 fastapi==0.165.*
 uvicorn[standard]==0.32.*
 pydantic-settings==2.6.*
-SQLAlchemy==2.0.*
+SQLAlchemy==2.1.*
 PyMySQL==1.1.*
 cryptography>=43
 pymongo==4.20.*
