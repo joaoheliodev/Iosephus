@@ -109,7 +109,7 @@ def test_fluxo_completo(ambiente, como_motor, chave, mysql_root):
     assert inc.severidade == "CRITICA" and inc.status == "ABERTO"
     assert (inc.prazo_resolucao - inc.aberto_em) == timedelta(minutes=240)
     assert n_evid == 38
-    assert m.evidencias.count_documents({}) == 38
+    assert m.evidencias.count_documents({"primeiro_alerta_id": alerta["_id"]}) == 38
 
     # Dashboard: fila, detalhe, integridade, vulnerabilidade cruzada
     h = _login(cliente, "analista2@iosephus.local")
@@ -176,7 +176,9 @@ def test_reconciliacao(ambiente, como_motor):
         r = motor.reconciliar()
         assert r == {"promovidos": 0, "alertas_corrigidos": 1}
         assert m.alertas.find_one({"_id": alerta["_id"]})["status"] == "PROMOVIDO"
-        assert m.evidencias.count_documents({}) == 38   # a cópia repetida esbarrou no índice único
+        # A cópia repetida esbarrou no índice único (contadas só as deste alerta: outros testes também
+        # promovem alertas)
+        assert m.evidencias.count_documents({"primeiro_alerta_id": alerta["_id"]}) == 38
         # Idempotente: rodar de novo não muda nada
         assert motor.reconciliar() == {"promovidos": 0, "alertas_corrigidos": 0}
 
