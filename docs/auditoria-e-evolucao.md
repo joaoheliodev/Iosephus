@@ -2066,6 +2066,8 @@ Quatro mudanças pequenas, que fecham os piores achados e não dependem de mais 
 
 **O que estudar:** tempo de evento e tempo de chegada (a base de processamento de streams), CloudTrail e EventBridge, políticas IAM, o formato de auditoria de três bancos, MITRE ATT&CK.
 
+> **Andamento da Fase 2 (19/12/2026):** já estão implementados o leitor de auditoria do MySQL/MariaDB (`mysql-audit`) e o do celular do AgroGestor (`agrogestor-campo`), as primitivas declarativas `evento_unico` e `limiar_por_ip` com as regras 20 a 26 (`db/mysql/04_regras_banco_de_dados.sql`), o `id_origem` para ingestão idempotente entre lotes e o coletor do CloudWatch Logs (`api/app/coletor_cloudwatch.py`, com permissão opcional `coletor_grupos_logs` no CDK). Guia de ligação: [`docs/integracoes/agrogestor.md`](integracoes/agrogestor.md). Faltam: parser de MongoDB, CloudTrail pelo EventBridge, detecção de injeção de SQL por comportamento e os alarmes/avisos por SNS.
+
 ### Fase 3. Custódia forense e linha de base
 
 | Ordem | O que fazer | Seções | Depende de |
