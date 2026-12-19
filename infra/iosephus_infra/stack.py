@@ -38,6 +38,8 @@ BUILDX_SHA256 = {"aarch64": "f7d867e9f1a3c00b32dd580f56594e229df05e3fb1b083b7099
                  "x86_64": "8c38f60308a895fa570f1410e453c5de11aafd65a99fa99965d96d24b6225a78"}
 
 AMI_VALIDA = re.compile(r"^ami-[0-9a-f]{8,17}$")
+# Grupo de log que o coletor do CloudWatch pode ler: ARN completo, de qualquer região e conta
+GRUPO_DE_LOG = re.compile(r"^arn:aws[a-z-]*:logs:[a-z]{2}(-[a-z]+)+-\d:\d{12}:log-group:[\w#./-]{1,512}(:\*)?$")
 AJUDA_AMI = """defina a imagem (AMI) da EC2 em "ami_id" no infra/cdk.json, ou com -c ami_id=ami-...
 
   Stack novo (Amazon Linux 2023 ARM64, para a t4g):
@@ -89,7 +91,7 @@ class IosephusStack(Stack):
         # Código do repositório vai para o S3 como asset (funciona com repo privado)
         codigo = s3_assets.Asset(self, "Codigo", path=str(RAIZ_DO_REPO), exclude=[
             "infra", ".git", ".github", ".env", ".env.*", "**/__pycache__", "**/.pytest_cache",
-            "**/.venv", "**/venv", "api/tests", "**/node_modules"])
+            "**/.venv", "**/venv", "api/tests", "**/node_modules", "coletores/fontes.json"])
         parametro = ssm.StringParameter(self, "CodigoS3", parameter_name=PARAMETRO_CODIGO,
                                         string_value=codigo.s3_object_url,
                                         description="Pacote do código que a EC2 instala")
@@ -102,6 +104,23 @@ class IosephusStack(Stack):
         papel.add_to_policy(iam.PolicyStatement(
             actions=["s3:GetObject"], resources=[codigo.bucket.arn_for_objects(codigo.s3_object_key)]))
         parametro.grant_read(papel)
+
+        # Coletor do CloudWatch (docker compose --profile coletor): só lê os grupos de log informados, por
+        # exemplo o log de auditoria de um RDS. -c coletor_grupos_logs=ARN1,ARN2
+        grupos = [g.strip() for g in str(ctx("coletor_grupos_logs") or "").split(",") if g.strip()]
+        invalidos = [g for g in grupos if not GRUPO_DE_LOG.match(g)]
+        if invalidos:
+            raise ValueError(f"coletor_grupos_logs: ARN de grupo de log inválido: {invalidos}. Exemplo: "
+                             "arn:aws:logs:sa-east-1:123456789012:log-group:/aws/rds/instance/banco/audit:*")
+        if grupos:
+            papel.add_to_policy(iam.PolicyStatement(actions=["logs:FilterLogEvents"], resources=grupos))
+            curingas = sorted({g for g in grupos if g.endswith(":*")})
+            if curingas:
+                NagSuppressions.add_resource_suppressions(papel, [{
+                    "id": "AwsSolutions-IAM5",
+                    "reason": "O ':*' no fim do ARN do grupo de log é a forma que a AWS usa para os streams de "
+                              "um grupo; a permissão é só de leitura (FilterLogEvents) e só dos grupos informados",
+                    "appliesTo": [f"Resource::{g}" for g in curingas]}], apply_to_children=True)
 
         dados_usuario = ec2.UserData.for_linux()
         dados_usuario.add_commands(_script_inicial(self.region))

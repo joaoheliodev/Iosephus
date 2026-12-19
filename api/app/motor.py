@@ -13,14 +13,16 @@ Se cair no meio, a reconciliação conserta: cada passo é idempotente (índice 
 em incidente_alerta).
 """
 import hashlib
+import ipaddress
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Iterator, Literal
+from typing import Annotated, Iterator, Literal, Union
 
 from bson import ObjectId
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, TypeAdapter, ValidationError, field_validator
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -53,7 +55,64 @@ class ForcaBrutaComSucesso(BaseModel):
     janela_min: int = Field(ge=1, le=24 * 60)
 
 
-CONDICAO = TypeAdapter(ForcaBrutaComSucesso)    # vira uma união discriminada por "tipo" quando houver outras
+CAMPO_OCSF = re.compile(r"^[a-z][a-z_]*(\.[a-z][a-z_]*){0,4}$")   # caminho no corpo OCSF, sem operador
+
+
+class FiltroEventos(BaseModel):
+    """Quais eventos uma regra olha. Cada item é uma igualdade com um dos valores listados.
+
+    Os valores são só texto ou número: nada do que vem da tabela de regras vira operador do MongoDB.
+    """
+    model_config = ConfigDict(extra="forbid")
+    classe_ocsf: int = Field(ge=1, le=999_999)                     # ocsf.class_uid
+    atividades: list[int] | None = Field(default=None, min_length=1, max_length=50)  # ocsf.activity_id
+    status: Literal[1, 2] | None = None                            # ocsf.status_id: 1 sucesso, 2 falha
+    formatos: list[str] | None = Field(default=None, min_length=1, max_length=20)    # fonte.formato
+    campos: dict[str, list[str | int]] = Field(default_factory=dict, max_length=10)  # outros, no corpo OCSF
+
+    @field_validator("campos")
+    @classmethod
+    def caminhos_seguros(cls, v: dict) -> dict:
+        for caminho, valores in v.items():
+            if not CAMPO_OCSF.match(caminho):
+                raise ValueError(f"campo inválido: {caminho!r}")
+            if not 1 <= len(valores) <= 100:
+                raise ValueError(f"campo {caminho!r}: de 1 a 100 valores")
+        return v
+
+    def consulta(self) -> dict:
+        q: dict = {"ocsf.class_uid": self.classe_ocsf}
+        if self.atividades:
+            q["ocsf.activity_id"] = {"$in": self.atividades}
+        if self.status:
+            q["ocsf.status_id"] = self.status
+        if self.formatos:
+            q["fonte.formato"] = {"$in": self.formatos}
+        for caminho, valores in self.campos.items():
+            q[f"ocsf.{caminho}"] = {"$in": valores}
+        return q
+
+
+class EventoUnico(BaseModel):
+    """Um evento basta: GRANT, usuário novo, DROP TABLE... Cada evento vira um alerta, e os do mesmo IP contra
+    o mesmo ativo caem no mesmo incidente enquanto ele estiver aberto."""
+    tipo: Literal["evento_unico"]
+    filtro: FiltroEventos
+    ip_fora_de: list[IPvAnyNetwork] | None = None   # só vale de IP fora destas redes (vazio: de qualquer um)
+
+
+class LimiarPorIp(BaseModel):
+    """N eventos do mesmo IP contra o mesmo ativo dentro da janela (ex.: PINs errados sem nenhum acerto).
+    Com limiar 1 e ip_fora_de, vira "conexão de um IP que não devia falar com este banco"."""
+    tipo: Literal["limiar_por_ip"]
+    filtro: FiltroEventos
+    limiar: int = Field(ge=1, le=100_000)
+    janela_min: int = Field(ge=1, le=24 * 60)
+    ip_fora_de: list[IPvAnyNetwork] | None = None
+
+
+Condicao = Annotated[Union[ForcaBrutaComSucesso, EventoUnico, LimiarPorIp], Field(discriminator="tipo")]
+CONDICAO = TypeAdapter(Condicao)
 
 
 @dataclass(frozen=True)
@@ -63,17 +122,18 @@ class Regra:
     versao: int
     tecnica_mitre: str
     severidade: str
-    condicao: ForcaBrutaComSucesso
+    condicao: ForcaBrutaComSucesso | EventoUnico | LimiarPorIp
 
 
 @dataclass
 class Achado:
     organizacao_id: int
     ativo_id: int | None
-    ip: str
+    ip: str | None             # None: o log não trouxe IP (conexão local pelo socket, por exemplo)
     momento: datetime          # hora (do evento) que ancora a janela: o login bem-sucedido
     eventos_ids: list
     resumo: dict
+    chave: str | None = None   # deduplicação própria (evento_unico: o próprio evento); None = janela da regra
 
 
 def _regras_ativas() -> list[Regra]:
@@ -154,7 +214,128 @@ def _avaliar_sucesso(c: ForcaBrutaComSucesso, sucesso: dict, janela: timedelta) 
                 "janela_min": c.janela_min})
 
 
-DETECTORES = {"forca_bruta_com_sucesso": _forca_bruta_com_sucesso}
+def _ip_do(evento: dict) -> str | None:
+    return ((evento.get("ocsf") or {}).get("src_endpoint") or {}).get("ip")
+
+
+def _usuario_do(evento: dict) -> str | None:
+    ocsf = evento.get("ocsf") or {}
+    return ((ocsf.get("user") or {}).get("name")
+            or ((ocsf.get("actor") or {}).get("user") or {}).get("name"))
+
+
+def _dentro(ip: str, redes) -> bool:
+    try:
+        endereco = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(endereco.version == r.version and endereco in r for r in redes)
+
+
+def _acao_do(evento: dict) -> str:
+    """O que aconteceu, numa palavra para o histórico: o comando SQL, o evento do aplicativo..."""
+    ocsf = evento.get("ocsf") or {}
+    extra = ocsf.get("unmapped") or {}
+    return str(extra.get("comando") or extra.get("evento")
+               or f'classe OCSF {ocsf.get("class_uid")}/{ocsf.get("activity_id")}')[:80]
+
+
+def _evento_unico(regra: Regra) -> Iterator[Achado]:
+    c = regra.condicao
+    ponto = _checkpoint(regra.id)
+    visto = ponto
+    novos = mongo().eventos.find(c.filtro.consulta() | {"recebido_em": {"$gt": ponto - SOBREPOSICAO}}
+                                 ).sort("recebido_em", 1)
+    for e in novos:
+        visto = max(visto, e["recebido_em"])
+        try:
+            ip = _ip_do(e)
+            if c.ip_fora_de and (ip is None or _dentro(ip, c.ip_fora_de)):
+                continue
+            ocsf = e.get("ocsf") or {}
+            autor = ((ocsf.get("actor") or {}).get("user") or {}).get("name")
+            conta = (ocsf.get("user") or {}).get("name")
+            autor, conta = (autor, conta) if autor else (conta, None)   # login: a conta é quem age
+            acao = _acao_do(e)
+            consulta = (ocsf.get("query_info") or {}).get("query_string")
+            falhou = ocsf.get("status_id") == 2
+            descricao = (f'{acao}{" (recusado pelo banco)" if falhou else ""}'
+                         f'{f" (conta {conta})" if conta and conta != autor else ""}'
+                         f'{f" por {autor}" if autor else ""} de {ip or "origem sem IP"}')
+            yield Achado(
+                organizacao_id=e["organizacao_id"], ativo_id=e.get("ativo_id"), ip=ip, momento=e["ocorrido_em"],
+                eventos_ids=[e["_id"]], chave=str(e["_id"]),
+                resumo={"ip_origem": ip, "usuarios": sorted({u for u in (autor, conta) if u}), "eventos": 1,
+                        "acao": acao, "consulta": consulta[:500] if consulta else None, "falhou": falhou,
+                        "primeiro_evento": e["ocorrido_em"], "ultimo_evento": e["ocorrido_em"],
+                        "descricao": descricao})
+        except Exception:  # um documento estranho não pode travar a regra para sempre
+            log.exception("regra %s: evento %s ignorado", regra.id, e.get("_id"))
+    _avancar_checkpoint(regra.id, visto)
+
+
+def _limiar_por_ip(regra: Regra) -> Iterator[Achado]:
+    """Conta, para cada IP e ativo com evento novo, os eventos dentro da janela.
+
+    Um alerta por janela fixa (o "balde" da deduplicação), então basta uma contagem por IP e balde: ancorada
+    no evento novo mais recente daquele balde, a janela olha para trás uma janela inteira e cobre o balde
+    todo até ele. Log atrasado cai no balde da hora em que aconteceu.
+    """
+    c = regra.condicao
+    m = mongo()
+    janela = timedelta(minutes=c.janela_min)
+    ponto = _checkpoint(regra.id)
+    visto = ponto
+    base = c.filtro.consulta()
+    ancoras: dict[tuple, datetime] = {}
+    novos = m.eventos.find(base | {"recebido_em": {"$gt": ponto - SOBREPOSICAO}, "ocsf.src_endpoint.ip": {"$ne": None}},
+                           {"organizacao_id": 1, "ativo_id": 1, "ocsf.src_endpoint.ip": 1, "ocorrido_em": 1,
+                            "recebido_em": 1})
+    for e in novos:
+        visto = max(visto, e["recebido_em"])
+        ip = _ip_do(e)
+        if not ip or (c.ip_fora_de and _dentro(ip, c.ip_fora_de)):
+            continue
+        balde = int(e["ocorrido_em"].timestamp() // janela.total_seconds())
+        chave = (e["organizacao_id"], e.get("ativo_id"), ip, balde)
+        ancoras[chave] = max(ancoras.get(chave, e["ocorrido_em"]), e["ocorrido_em"])
+    for (org, ativo, ip, _balde), momento in sorted(ancoras.items(), key=lambda item: item[1]):
+        try:
+            achado = _avaliar_limiar(regra, base, org, ativo, ip, momento, janela)
+        except Exception:
+            log.exception("regra %s: contagem de %s ignorada", regra.id, ip)
+            continue
+        if achado:
+            yield achado
+    _avancar_checkpoint(regra.id, visto)
+
+
+def _avaliar_limiar(regra: Regra, base: dict, org: int, ativo, ip: str, momento: datetime,
+                    janela: timedelta) -> Achado | None:
+    c = regra.condicao
+    m = mongo()
+    na_janela = base | {"organizacao_id": org, "ativo_id": ativo, "ocsf.src_endpoint.ip": ip,
+                        "ocorrido_em": {"$gte": momento - janela, "$lte": momento}}
+    if m.eventos.count_documents(na_janela, limit=c.limiar) < c.limiar:
+        return None
+    total = m.eventos.count_documents(na_janela, limit=TETO_CONTAGEM)
+    ultimos = list(m.eventos.find(na_janela, {"_id": 1, "ocorrido_em": 1, "ocsf.user.name": 1,
+                                              "ocsf.actor.user.name": 1})
+                   .sort("ocorrido_em", -1).limit(MAX_REFERENCIAS_ALERTA))
+    ultimos.reverse()
+    usuarios = sorted({u for d in ultimos if (u := _usuario_do(d))})
+    truncado = total >= TETO_CONTAGEM
+    alvos = f' (usuários: {", ".join(usuarios[:5])}{"..." if len(usuarios) > 5 else ""})' if usuarios else ""
+    return Achado(
+        organizacao_id=org, ativo_id=ativo, ip=ip, momento=momento, eventos_ids=[d["_id"] for d in ultimos],
+        resumo={"ip_origem": ip, "usuarios": usuarios, "eventos": total, "eventos_truncado": truncado,
+                "primeiro_evento": ultimos[0]["ocorrido_em"], "ultimo_evento": momento,
+                "janela_min": c.janela_min,
+                "descricao": f'{total}{"+" if truncado else ""} eventos de {ip} em até {c.janela_min} min{alvos}'})
+
+
+DETECTORES = {"forca_bruta_com_sucesso": _forca_bruta_com_sucesso, "evento_unico": _evento_unico,
+              "limiar_por_ip": _limiar_por_ip}
 
 
 # ---------------------------------------------------------------------------
@@ -167,10 +348,13 @@ def _sha256(*partes) -> str:
 def _abrir_alerta(regra: Regra, achado: Achado) -> dict | None:
     """Cria o alerta, ou None se este mesmo ataque, nesta mesma janela, já tem um."""
     m = mongo()
-    janela_s = regra.condicao.janela_min * 60
-    balde = int(achado.momento.timestamp() // janela_s)
+    if achado.chave is not None:                    # evento_unico: um alerta por evento
+        balde = f"evento:{achado.chave}"
+    else:                                           # um alerta por ataque e janela
+        balde = int(achado.momento.timestamp() // (regra.condicao.janela_min * 60))
     entidade = (regra.id, achado.organizacao_id, achado.ip, achado.ativo_id)
-    ioc = m.indicadores_ameaca.find_one({"tipo": "ipv6" if ":" in achado.ip else "ipv4", "valor": achado.ip})
+    ioc = (m.indicadores_ameaca.find_one({"tipo": "ipv6" if ":" in achado.ip else "ipv4", "valor": achado.ip})
+           if achado.ip else None)
     alerta = {
         "chave_dedup": _sha256(*entidade, balde),
         "chave_entidade": _sha256(*entidade),
@@ -269,7 +453,7 @@ def _criar_incidente(c, alerta: dict, alerta_id: str) -> tuple[int, str]:
                          {"id": alerta["ativo_id"], "org": alerta["organizacao_id"]}).scalar()
     p = {"regra": alerta["regra"]["id"], "alerta": alerta_id, "org": alerta["organizacao_id"],
          "sev": alerta["severidade"], "entidade": alerta["chave_entidade"],
-         "titulo": f'{alerta["regra"]["nome"]} em {alvo or alerta["resumo"]["ip_origem"]}'[:200]}
+         "titulo": f'{alerta["regra"]["nome"]} em {alvo or alerta["resumo"].get("ip_origem") or "origem sem IP"}'[:200]}
     colunas = """INSERT INTO incidentes (organizacao_id, regra_id, alerta_origem_id, titulo, severidade,
                                          aberto_em, prazo_resposta, prazo_resolucao, chave_entidade)
                  SELECT :org, :regra, :alerta, :titulo, p.severidade, UTC_TIMESTAMP(),
@@ -298,9 +482,10 @@ def _transacao_promocao(alerta, alerta_id, ids, hashes, servico) -> int:
         if existente:
             return existente
         resumo = alerta["resumo"]
-        origem = (f'{resumo["falhas"]}{"+" if resumo.get("falhas_truncado") else ""} falhas e '
-                  f'{resumo["sucessos"]} sucesso(s) de {resumo["ip_origem"]}'
-                  + (" (IP em inteligência de ameaças)" if alerta.get("enriquecimento") else ""))
+        origem = (resumo.get("descricao")             # regras novas já trazem a frase pronta
+                  or f'{resumo["falhas"]}{"+" if resumo.get("falhas_truncado") else ""} falhas e '
+                     f'{resumo["sucessos"]} sucesso(s) de {resumo["ip_origem"]}')
+        origem += " (IP em inteligência de ameaças)" if alerta.get("enriquecimento") else ""
         # O mesmo ataque continuando: alimenta o incidente aberto em vez de abrir outro (achado M5)
         aberto = c.execute(text("""
             SELECT id, status FROM incidentes

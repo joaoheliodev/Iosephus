@@ -51,8 +51,11 @@ def correlacionar(como_motor):
     return rodar
 
 
-def _alertas(mongo_root, ip: str) -> list[dict]:
-    return list(mongo_root.alertas.find({"resumo.ip_origem": ip}).sort("criado_em", 1))
+def _alertas(mongo_root, ip: str, regra: int | None = 15) -> list[dict]:
+    """Alertas da regra 15 vindos do IP (regra=None: de todas as regras). As regras de banco de dados
+    (04_regras_banco_de_dados.sql) também olham o login do PostgreSQL."""
+    filtro = {"resumo.ip_origem": ip} | ({"regra.id": regra} if regra else {})
+    return list(mongo_root.alertas.find(filtro).sort("criado_em", 1))
 
 
 def test_ataque_que_chega_atrasado_ainda_vira_alerta(cliente_api, chave, correlacionar, mongo_root):
@@ -158,7 +161,7 @@ def test_regra_malformada_nao_derruba_as_outras(cliente_api, chave, correlaciona
         ip = "198.51.100.17"
         _enviar(cliente_api, chave, _ataque(ip, _agora() - timedelta(minutes=5)))
         correlacionar()
-        assert [a["regra"]["id"] for a in _alertas(mongo_root, ip)] == [15]
+        assert [a["regra"]["id"] for a in _alertas(mongo_root, ip, regra=None)] == [15]
     finally:
         with mysql_root.begin() as c:
             c.execute(text("DELETE FROM regras_deteccao WHERE id = 99"))

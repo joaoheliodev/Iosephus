@@ -14,10 +14,15 @@ install -m 600 .env app.novo/.env   # já nasce 600 (cp + chmod deixava uma jane
 rm -rf app.anterior
 if [ -d app ]; then mv app app.anterior; fi
 mv app.novo app
+# O fontes.json do coletor é configuração local (fica fora do Git e do pacote do CDK): passa para o código novo
+if [ -f app.anterior/coletores/fontes.json ] && [ ! -e app/coletores/fontes.json ]; then
+  cp -p app.anterior/coletores/fontes.json app/coletores/fontes.json
+fi
 cd app
-# Constrói também a CLI de administração (perfil admin): o docker compose run não reconstrói sozinho,
-# e uma CLI com código velho falharia na conferência de versão do schema
-docker compose --profile admin build
+# Constrói também a CLI de administração (perfil admin) e o coletor do CloudWatch (perfil coletor): o
+# docker compose run e um perfil desligado não reconstroem sozinhos, e uma imagem com código velho ficaria
+# para trás (a CLI falharia na conferência de versão do schema)
+docker compose --profile admin --profile coletor build
 docker compose up -d --remove-orphans
 docker image prune -f
 echo "iosephus atualizado: $(date -u +%FT%TZ)"

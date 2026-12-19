@@ -94,6 +94,33 @@ services:
     healthcheck:
       disable: true
 
+  # Coletor do CloudWatch Logs (log de auditoria do RDS, log de segurança do AgroGestor...). Opcional: sobe
+  # com COMPOSE_PROFILES=coletor no .env. Não recebe senha de banco nenhuma, só a chave de um coletor
+  # (coletor-criar). Rede do host: na EC2, as credenciais da AWS vêm do papel da instância pelo IMDSv2, que
+  # só responde a um salto de rede; a API fica em 127.0.0.1 na porta publicada.
+  coletor-cloudwatch:
+    build: ./api
+    profiles: ["coletor"]
+    restart: unless-stopped
+    network_mode: host
+    command: ["python", "-m", "app.coletor_cloudwatch"]
+    environment:
+      # Sem ":?": o compose confere as variáveis de todos os serviços, até dos perfis desligados. O próprio
+      # coletor recusa subir sem a chave e diz como criá-la.
+      COLETOR_CHAVE: ${COLETOR_CLOUDWATCH_CHAVE:-}
+      IOSEPHUS_URL: http://127.0.0.1:${API_PORT:-8000}
+      COLETOR_FONTES: /config/fontes.json
+      COLETOR_ESTADO: /estado/cloudwatch.json
+      COLETOR_INTERVALO_S: ${COLETOR_INTERVALO_S:-60}
+      COLETOR_SOBREPOSICAO_MIN: ${COLETOR_SOBREPOSICAO_MIN:-15}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+    volumes:
+      - ${COLETOR_FONTES_ARQUIVO:-./coletores/fontes.json}:/config/fontes.json:ro
+      - coletor-estado:/estado
+    healthcheck:
+      disable: true
+
 volumes:
   mysql-dados:
   mongo-dados:
+  coletor-estado:

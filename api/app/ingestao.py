@@ -39,7 +39,8 @@ class Fonte(BaseModel):
     tipo: Literal["autenticacao", "firewall", "ids", "edr", "dns", "banco_dados"]
     produto: str = Field(max_length=80)
     coletor: str | None = Field(default=None, max_length=80)   # rótulo declarado pelo agente
-    formato: Literal["windows-security", "postgresql"] | None = None  # escolhe o parser (app.normalizacao)
+    # Escolhe o parser (app.normalizacao.PARSERS)
+    formato: Literal["windows-security", "postgresql", "mysql-audit", "agrogestor-campo"] | None = None
 
 
 class Rede(BaseModel):
@@ -70,6 +71,10 @@ class EventoIn(BaseModel):
     rede: Rede | None = None
     dados: dict[str, Any] = Field(default_factory=dict)
     bruto: str = Field(min_length=1, max_length=65536)  # o log original, como chegou
+    # Identificador do evento na origem (o eventId do CloudWatch Logs, por exemplo). Com ele, o mesmo evento
+    # nunca entra duas vezes, mesmo que o coletor o mande de novo em outro lote: quem lê com sobreposição
+    # (para não perder log atrasado) não precisa lembrar o que já mandou.
+    id_origem: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:/=+-]{1,128}$")
 
     @field_validator("ocorrido_em")
     @classmethod
@@ -151,7 +156,9 @@ def receber(lote: Lote, coletor: Coletor = Depends(chave_coletor)):
             "organizacao_id": e.organizacao_id,
             "coletor_id": coletor.id,                 # quem entregou, autenticado (não o rótulo declarado)
             "lote_id": lote_id,
-            "evento_uid": sha256(f"{coletor.id}|{lote_id}|{i}"),  # índice único: o reenvio não duplica
+            # Índice único: o reenvio não duplica. O uid entra no hash, então a origem fica selada junto
+            "evento_uid": (sha256(f"{coletor.id}|origem|{e.id_origem}") if e.id_origem
+                           else sha256(f"{coletor.id}|{lote_id}|{i}")),
             "ativo_id": ativo_id,                     # None = fora do inventário
             "fonte": e.fonte.model_dump(exclude_none=True),
             "ocorrido_em": e.ocorrido_em,
@@ -161,6 +168,9 @@ def receber(lote: Lote, coletor: Coletor = Depends(chave_coletor)):
             "dados": json.loads(json.dumps(e.dados)),  # garante JSON puro
             "bruto": e.bruto,
         }
+        if e.id_origem:
+            doc["id_origem"] = e.id_origem             # fora do hash (eventos antigos não têm o campo), mas o
+                                                       # evento_uid, que entra, é derivado dele
         doc["hash_evento"] = hash_evento(doc)          # base da cadeia de custódia: cobre o evento inteiro
         corpo = normalizar(doc)                        # derivado, fora do hash: refeito a partir do bruto
         if corpo:

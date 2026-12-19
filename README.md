@@ -29,6 +29,7 @@ Ingests security logs, correlates attacks, opens SLA-tracked incidents, and enfo
 - [Quick Start (Local)](#quick-start-local)
 - [Demo Scenario: Vale Verde](#demo-scenario-vale-verde)
 - [Sending Real Logs](#sending-real-logs)
+- [CloudWatch Logs Collector](#cloudwatch-logs-collector)
 - [API Overview](#api-overview)
 - [CLI Administration](#cli-administration)
 - [Upgrading from a previous version](#upgrading-from-a-previous-version-atualizar-de-uma-versão-anterior)
@@ -50,7 +51,7 @@ Iosephus is built on a clear polyglot persistence principle:
 
 ```mermaid
 flowchart LR
-    C["Collectors\nWindows · PostgreSQL · Simulator"] -->|"POST /api/eventos\none key per collector"| API["FastAPI API\naccount ios_api"]
+    C["Collectors\nWindows · PostgreSQL · MySQL · AgroGestor\nCloudWatch Logs · Simulator"] -->|"POST /api/eventos\none key per collector"| API["FastAPI API\naccount ios_api"]
     API -->|"SHA-256 of the whole event\n+ derived OCSF body"| MONGO[("MongoDB 8.0\neventos (TTL 180 d) · alertas\nevidencias (append-only)")]
     MOTOR["Engine (worker)\naccount ios_motor\none leader at a time"] -->|"reads the OCSF body\nevery 30 s"| MONGO
     MOTOR -->|"1. copies the evidence"| MONGO
@@ -93,7 +94,10 @@ If the process dies between steps, **reconciliation** (every 5 min) finishes the
 - **Correlation engine (`motor` process)**
   - Runs as its own process. Several can run: a MySQL lock (`GET_LOCK`) ensures **only one** runs the cycles, and a standby takes over within 30 s if the leader dies. `/api/saude` shows the last cycle.
   - Fetches by **arrival time** (with a checkpoint and a 2-minute overlap) but measures the window by **event time**: late, out-of-order, or resent logs are still detected.
-  - **Rule 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 or more failed logins followed by a successful one, from the same IP against the same asset, within 10 minutes. Because it reads the OCSF body (Authentication class 3002), the same rule catches **RDP on Windows** (events 4625/4624) and **wrong passwords on PostgreSQL**.
+  - **Rule 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 or more failed logins followed by a successful one, from the same IP against the same asset, within 10 minutes. Because it reads the OCSF body (Authentication class 3002), the same rule catches **RDP on Windows** (events 4625/4624), **wrong passwords on PostgreSQL or MySQL** (`mysql-audit`), and **AgroGestor mobile logins** (`agrogestor-campo`).
+  - **Two declarative rule types** power database and AgroGestor detection (`db/mysql/04_regras_banco_de_dados.sql`, rules 20–26; rule 26 ships disabled):
+    - `evento_unico`: opens one alert per event matching a declarative `filtro` (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), such as `GRANT`/`REVOKE`, user changes, `DROP`/`TRUNCATE`, or AgroGestor account/PIN changes. Repeated events from the same IP against the same asset attach to the open incident.
+    - `limiar_por_ip`: counts `N` matching events from the same IP against the same asset within `janela_min` minutes (for example, wrong passwords without a success, or a login from outside `ip_fora_de` CIDR allowlists).
   - Atomic deduplication (one unique key per attack and window); repeated attacks on the same target are grouped **into the incident that is already open**. A faulty rule is isolated and doesn't stop the others.
   - Enriches alerts with `indicadores_ameaca` (IoCs): a known malicious IP raises severity to `CRITICA`.
 
@@ -225,6 +229,10 @@ The `fonte.formato` field selects the parser that translates the log into OCSF:
 |---|---|---|
 | `windows-security` | XML of Security log events 4624 and 4625 | Authentication `3002` (success or failure) |
 | `postgresql` | RDS/Aurora log lines, or a PostgreSQL server with `log_line_prefix = '%t:%r:%u@%d:[%p]:'` and `log_connections = on`; with or without `pgaudit` | `3002` for logins; `6005` for queries and writes; `3005` for `GRANT`/`REVOKE`; `3001` for roles |
+| `mysql-audit` | CSV lines from the MariaDB Audit Plugin (`server_audit` / RDS for MySQL `MARIADB_AUDIT_PLUGIN` exported as `audit`) | `3002` for logins; `6005` for DDL/DML queries; `3005` for `GRANT`/`REVOKE`; `3001` for users and roles |
+| `agrogestor-campo` | One JSON line per event from AgroGestor's mobile server security log (`logs/seguranca.log`) | `3002` for logins (`login_ok`, `login_falhou`); `3001` for account changes (`conta_criada`, `pin_trocado`, `usuario_bloqueado`) |
+
+Events may also carry an optional `id_origem` (for example, a CloudWatch Logs `eventId`): the same `id_origem` from the same collector is never stored twice, even across different batches, so collectors can re-read with overlap without duplicating events.
 
 A PostgreSQL event, as a collector would send it:
 
@@ -243,6 +251,14 @@ A PostgreSQL event, as a collector would send it:
 The response says how many events were stored and how many already existed: `{"recebidos": 1, "duplicados": 0, "lote_id": "pg-loja-000123"}`. Lines the parser doesn't recognize (a `DETAIL` line, for example) are stored with just the raw log and don't affect the rules.
 
 Rule 15 was checked against a **real PostgreSQL 17**: 25 wrong passwords followed by the right one, scripted, with all 103 log lines sent unfiltered. That test showed that, with second-precision timestamps, the last failures land in the same second as the successful login; the engine now counts them.
+
+---
+
+## CloudWatch Logs Collector
+
+The optional `coletor-cloudwatch` service (`docker-compose.yml`, enabled with `COMPOSE_PROFILES=coletor`) polls AWS CloudWatch Logs groups listed in `coletores/fontes.json` (template in `coletores/fontes.exemplo.json`), sends them to `POST /api/eventos` with a collector key (`coletor-criar`), and keeps its read position in the `coletor-estado` Docker volume. It holds no database passwords, opens no ports, and uses the EC2 instance role via IMDSv2 — granting read-only `logs:FilterLogEvents` on specific log groups with `-c coletor_grupos_logs=ARN1,ARN2` in CDK.
+
+For the full setup walkthrough with **AgroGestor** (RDS MySQL + mobile login security log), see [`docs/integracoes/agrogestor.md`](docs/integracoes/agrogestor.md) (in Portuguese).
 
 ---
 
@@ -401,7 +417,7 @@ When stopped, the instance costs only the disk and the backups. With `-c email_a
 ```bash
 pip install -r api/requirements-dev.txt
 
-# API suite (87 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
+# API suite (130 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
 # roles, $jsonSchema, and TTL as production. Starts the databases, tests, and removes everything.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # arguments go to pytest
@@ -409,7 +425,7 @@ pip install -r api/requirements-dev.txt
 # Smoke test: builds the images, starts the whole stack, and checks that the simulated attack becomes an incident
 ./scripts/fumaca.sh
 
-# Infrastructure (10 tests): synthesis, stack properties, and cdk-nag, without an AWS account
+# Infrastructure (12 tests): synthesis, stack properties, and cdk-nag, without an AWS account
 cd infra && pip install -r requirements-dev.txt && python -m pytest -q
 ```
 
@@ -417,9 +433,10 @@ Without Docker, `cd api && python -m pytest` runs only the tests that don't need
 
 What the suite covers, among other things:
 - **Custody**: role without `update` on evidence, evidence tampered with in MongoDB, history rewritten as root (broken chain), triggers that block moving status backward or changing the customer, each account's `GRANT`s (`1142`/`1143`).
-- **Engine**: late, out-of-order, and resent events; two engines at once; grouping into the open incident; provider SLA fallback; a faulty rule isolated; PostgreSQL brute force; failures in the same second as the success.
+- **Engine**: late, out-of-order, and resent events; two engines at once; grouping into the open incident; provider SLA fallback; a faulty rule isolated; PostgreSQL brute force; failures in the same second as the success; `evento_unico`, `limiar_por_ip`, `ip_fora_de`, and rules 20–26.
 - **Authentication**: two-step login, replayed code rejected, code attempt limit, logout, password change killing sessions, renewal ceiling, forged tokens, a rate limiter that holds **across 4 processes**, RFC 6238 test vectors.
-- **Ingestion**: revoked, expired, or foreign-organization keys, batch retries, out-of-range clocks, integers larger than 64 bits, OCSF parsers.
+- **Ingestion**: revoked, expired, or foreign-organization keys, batch retries, `id_origem` deduplication across batches, out-of-range clocks, integers larger than 64 bits, OCSF parsers (`windows-security`, `postgresql`, `mysql-audit`, `agrogestor-campo`).
+- **CloudWatch collector & CDK**: overlap re-reads, state persistence, `422`/`429` handling, `ignorar_se_contem`, and least-privilege `logs:FilterLogEvents` IAM policy (`coletor_grupos_logs`).
 - **Worker**: only one leader at a time, and a leader that dies releases the lock.
 
 GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) runs two jobs on every push and pull request: **api** (`testar.sh`, `pip-audit` on dependencies, and `fumaca.sh`) and **infra** (pytest with `cdk-nag`, and `pip-audit`). Dependabot proposes weekly updates for dependencies, actions, and the base image.
@@ -432,7 +449,7 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 .
 ├── api/
 │   ├── Dockerfile                 # python:3.12-slim, non-root user (uid 10001), healthcheck on /api/pronto
-│   ├── requirements.txt           # FastAPI 0.165, SQLAlchemy, PyMySQL, PyMongo 4.20, Argon2, PyJWT, cryptography
+│   ├── requirements.txt           # FastAPI 0.165, SQLAlchemy, PyMySQL, PyMongo 4.20, Argon2, PyJWT, cryptography, boto3
 │   ├── requirements-dev.txt       # + pytest and httpx
 │   ├── app/
 │   │   ├── main.py                # FastAPI entry point: headers, body limit, /api/vivo, /api/pronto, /api/saude
@@ -444,18 +461,22 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   │   ├── mfa.py                 # TOTP (RFC 6238) and secret encryption (Fernet)
 │   │   ├── limites.py             # Shared rate limiter (MongoDB) and body size limit (413)
 │   │   ├── coletores.py           # Collector keys: create, check, revoke, list
+│   │   ├── coletor_cloudwatch.py  # CloudWatch Logs collector (optional coletor profile)
 │   │   ├── ingestao.py            # POST /api/eventos: validation, idempotency, clock, hash, OCSF
-│   │   ├── normalizacao/          # OCSF parsers: windows.py, postgresql.py
+│   │   ├── normalizacao/          # OCSF parsers: windows.py, postgresql.py, mysql_audit.py, agrogestor.py
 │   │   ├── motor.py               # Correlation, promotion, and reconciliation
 │   │   ├── incidentes.py          # Queue, KPIs, details with integrity checks, claim, status changes
 │   │   ├── cli.py                 # Admin CLI
 │   │   └── static/                # SOC dashboard (plain HTML/CSS/JS, strict CSP)
-│   └── tests/                     # 87 tests: conftest.py provides each process's account
+│   └── tests/                     # 130 tests: conftest.py provides each process's account
+├── coletores/
+│   └── fontes.exemplo.json        # Example CloudWatch Logs sources configuration
 ├── db/
 │   ├── mysql/
 │   │   ├── 01_schema.sql          # 18 InnoDB tables, custody triggers, schema version
 │   │   ├── 02_usuarios.sh         # ios_api, ios_motor, and ios_admin accounts with minimal GRANTs
-│   │   └── 03_seed_demo.sql       # Vale Verde City Hall: orgs, SLAs, users, BlueKeep, Rule 15
+│   │   ├── 03_seed_demo.sql       # Vale Verde City Hall: orgs, SLAs, users, BlueKeep, Rule 15
+│   │   └── 04_regras_banco_de_dados.sql # Rules 20–26 (database & AgroGestor)
 │   └── mongo/
 │       └── 01_init.js             # Per-process roles, $jsonSchema, indexes, TTL, evidencias, demo IoC
 ├── infra/
@@ -468,9 +489,11 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   ├── testar.sh                  # Suite against real databases in containers
 │   ├── fumaca.sh                  # Whole stack + simulated attack
 │   └── atualizar_ec2.sh           # Update on EC2 (invoked through SSM)
-├── docs/auditoria-e-evolucao.md   # Code audit and 4-phase evolution plan (Portuguese)
+├── docs/
+│   ├── auditoria-e-evolucao.md    # Code audit and 4-phase evolution plan (Portuguese)
+│   └── integracoes/agrogestor.md  # AgroGestor integration guide (Portuguese)
 ├── .github/                       # CI (actions pinned by SHA) and Dependabot
-└── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + API + engine + CLI (admin profile)
+└── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + API + engine + CLI (admin) + CloudWatch collector (coletor)
 ```
 
 ---
@@ -479,7 +502,15 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 
 Phase 1 of the [evolution plan](docs/auditoria-e-evolucao.md) (foundation: integrity, engine, authentication, collectors, and the first monitored database) is implemented. Next:
 
-- [ ] **Phase 2, database detection on both planes**: MySQL and MongoDB parsers, privilege and schema rules, CloudTrail through EventBridge, RDS logs through CloudWatch, behavior-based SQL injection detection.
+**Phase 2, database detection on both planes** (in progress):
+- [x] MySQL parser (MariaDB Audit Plugin) and AgroGestor mobile security log parser.
+- [x] Privilege, account, schema, and brute-force rules (`evento_unico`, `limiar_por_ip`, rules 20–26).
+- [x] RDS (and EC2) logs through the CloudWatch Logs collector.
+- [ ] MongoDB parser.
+- [ ] CloudTrail through EventBridge.
+- [ ] Behavior-based SQL injection detection.
+
+Next phases:
 - [ ] **Phase 3, forensic custody**: Merkle-tree batches, checkpoints signed with AWS KMS, S3 Object Lock archive, an independent verifier, and a statistical baseline.
 - [ ] **Phase 4, automated response and production**: playbooks in simulation mode, safety locks, containment with human approval, separate accounts, Fargate, TLS with WAF, and managed databases.
 

@@ -100,3 +100,30 @@ def test_cdk_nag_sem_apontamentos_pendentes():
     padrao = assertions.Match.string_like_regexp("AwsSolutions-.*")
     pendentes = anotacoes.find_error("*", padrao) + anotacoes.find_warning("*", padrao)
     assert pendentes == [], [p.entry.data for p in pendentes]
+
+
+GRUPO_RDS = "arn:aws:logs:sa-east-1:222222222222:log-group:/aws/rds/instance/agrogestor/audit:*"
+
+
+def test_coletor_le_so_os_grupos_de_log_informados():
+    def leituras(modelo):
+        return [d for p in modelo.find_resources("AWS::IAM::Policy").values()
+                for d in p["Properties"]["PolicyDocument"]["Statement"] if "logs:FilterLogEvents" in json.dumps(d)]
+    assert leituras(_modelo()) == []                       # sem o contexto, nenhuma permissão nova
+    [declaracao] = leituras(_modelo(coletor_grupos_logs=GRUPO_RDS + ", arn:aws:logs:sa-east-1:222222222222:"
+                                                                     "log-group:/agrogestor/campo/seguranca"))
+    assert declaracao["Action"] == "logs:FilterLogEvents"
+    assert declaracao["Resource"] == [GRUPO_RDS, "arn:aws:logs:sa-east-1:222222222222:log-group:/agrogestor/campo/seguranca"]
+    with pytest.raises(ValueError, match="coletor_grupos_logs"):
+        _modelo(coletor_grupos_logs="*")
+    with pytest.raises(ValueError, match="coletor_grupos_logs"):
+        _modelo(coletor_grupos_logs="arn:aws:logs:sa-east-1:222222222222:log-group:*")
+
+
+def test_cdk_nag_com_o_coletor_ligado():
+    app, stack = _stack(email_alerta="soc@example.com", coletor_grupos_logs=GRUPO_RDS)
+    cdk.Aspects.of(app).add(AwsSolutionsChecks())
+    anotacoes = assertions.Annotations.from_stack(stack)
+    padrao = assertions.Match.string_like_regexp("AwsSolutions-.*")
+    pendentes = anotacoes.find_error("*", padrao) + anotacoes.find_warning("*", padrao)
+    assert pendentes == [], [p.entry.data for p in pendentes]

@@ -9,7 +9,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 
 # Não roda como root dentro do container
-RUN useradd --system --uid 10001 iosephus
+RUN useradd --system --uid 10001 iosephus \
+ && mkdir -p /estado && chown iosephus /estado   # onde o coletor do CloudWatch guarda até onde já leu
 USER iosephus
 
 EXPOSE 8000

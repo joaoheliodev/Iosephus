@@ -1,0 +1,21 @@
+[
+  {
+    "grupo": "/aws/rds/instance/agrogestor/audit",
+    "regiao": "sa-east-1",
+    "formato": "mysql-audit",
+    "tipo": "banco_dados",
+    "produto": "MySQL 8.0 (RDS)",
+    "organizacao_id": 10,
+    "ativo_id": 100,
+    "ignorar_se_contem": [",rdsadmin,localhost,"]
+  },
+  {
+    "grupo": "/agrogestor/campo/seguranca",
+    "regiao": "sa-east-1",
+    "formato": "agrogestor-campo",
+    "tipo": "autenticacao",
+    "produto": "AgroGestor (celular)",
+    "organizacao_id": 10,
+    "ativo_id": 101
+  }
+]
