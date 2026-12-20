@@ -1,20 +1,21 @@
-"""AgroGestor: o log de segurança do servidor do celular (logs/seguranca.log), uma linha JSON por evento.
+"""SystemAgro: o log de segurança do servidor do celular (logs/seguranca.log), uma linha JSON por evento.
 
-O banco do AgroGestor não vê o PIN do celular (o servidor entra no MySQL com uma conta só), então quem
-chuta PIN só aparece neste log. Os campos são os que o AgroGestor grava (lib/logs/registro_seguranca.dart):
+O banco do SystemAgro não vê o PIN do celular (o servidor entra no MySQL com uma conta só), então quem
+chuta PIN só aparece neste log. Os campos são os que o SystemAgro grava (lib/logs/registro_seguranca.dart):
 
-  {"quando": "2026-12-19T21:30:01.123Z", "origem": "agrogestor-campo", "evento": "login_falhou",
+  {"quando": "2026-12-19T21:30:01.123Z", "origem": "systemagro-campo", "evento": "login_falhou",
    "motivo": "pin_errado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador", "ip": "189.1.2.3"}
   {"quando": "...", "evento": "pin_trocado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador",
    "por_id": 1, "por": "joao", "ip": "10.0.0.5"}
-  {"quando": "2026-12-20T13:05:00.000Z", "origem": "agrogestor-campo", "evento": "senha_confirmada",
+  {"quando": "2026-12-20T13:05:00.000Z", "origem": "systemagro-campo", "evento": "senha_confirmada",
    "motivo": "abrir_folha", "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador",
    "ip": "203.0.113.10"}
-  {"quando": "2026-12-20T13:07:00.000Z", "origem": "agrogestor-campo", "evento": "conta_desativada",
+  {"quando": "2026-12-20T13:07:00.000Z", "origem": "systemagro-campo", "evento": "conta_desativada",
    "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador", "por_id": 1,
    "por": "Dono Exemplo", "ip": "203.0.113.10"}
 
 Também reconhece `conta_reativada` (mesmos campos de `conta_desativada`).
+O formato antigo `agrogestor-campo` continua aceito como apelido deste mesmo leitor.
 Nunca vem PIN, senha nem salário. Evento desconhecido entra só com o bruto.
 """
 import ipaddress

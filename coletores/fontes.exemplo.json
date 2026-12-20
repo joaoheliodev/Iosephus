@@ -1,6 +1,6 @@
 [
   {
-    "grupo": "/aws/rds/instance/agrogestor/audit",
+    "grupo": "/aws/rds/instance/systemagro-db/audit",
     "regiao": "sa-east-1",
     "formato": "mysql-audit",
     "tipo": "banco_dados",
@@ -10,11 +10,11 @@
     "ignorar_se_contem": [",rdsadmin,localhost,"]
   },
   {
-    "grupo": "/agrogestor/campo/seguranca",
+    "grupo": "/systemagro/campo/seguranca",
     "regiao": "sa-east-1",
-    "formato": "agrogestor-campo",
+    "formato": "systemagro-campo",
     "tipo": "autenticacao",
-    "produto": "AgroGestor (celular)",
+    "produto": "SystemAgro (celular)",
     "organizacao_id": 10,
     "ativo_id": 101
   }

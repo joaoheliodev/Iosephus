@@ -171,39 +171,51 @@ def test_mysql_linha_quebrada_ou_de_outro_formato():
 
 
 # ---------------------------------------------------------------------------
-# AgroGestor: log de segurança do servidor do celular
+# SystemAgro: log de segurança do servidor do celular (apelido: agrogestor-campo)
 # ---------------------------------------------------------------------------
-def _agro(linha: dict | str) -> dict | None:
+def _sys(linha: dict | str, formato: str = "systemagro-campo") -> dict | None:
     bruto = linha if isinstance(linha, str) else json.dumps(linha)
-    return normalizar({"fonte": {"tipo": "autenticacao", "produto": "AgroGestor", "formato": "agrogestor-campo"},
+    return normalizar({"fonte": {"tipo": "autenticacao", "produto": "SystemAgro", "formato": formato},
                        "ocorrido_em": QUANDO, "bruto": bruto})
 
 
-def test_agrogestor_login():
-    falha = _agro({"quando": "2026-12-19T21:30:01.123Z", "origem": "agrogestor-campo", "evento": "login_falhou",
-                   "motivo": "pin_errado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador",
-                   "ip": "189.1.2.3"})
+def test_systemagro_login():
+    falha = _sys({"quando": "2026-12-19T21:30:01.123Z", "origem": "systemagro-campo", "evento": "login_falhou",
+                  "motivo": "pin_errado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador",
+                  "ip": "203.0.113.3"})
     assert (falha["class_uid"], falha["activity_id"], falha["status_id"]) == (3002, 1, 2)
-    assert falha["user"] == {"name": "Maria", "uid": "7"} and falha["src_endpoint"] == {"ip": "189.1.2.3"}
-    assert falha["unmapped"]["motivo"] == "pin_errado" and falha["metadata"]["parser"] == "agrogestor-campo@1"
+    assert falha["user"] == {"name": "Maria", "uid": "7"} and falha["src_endpoint"] == {"ip": "203.0.113.3"}
+    assert falha["unmapped"]["motivo"] == "pin_errado" and falha["metadata"]["parser"] == "systemagro-campo@1"
     assert falha["time"] == datetime(2026, 12, 19, 21, 30, 1, 123000, tzinfo=timezone.utc)
-    ok = _agro({"evento": "login_ok", "usuario": "Maria", "ip": "189.1.2.3"})
+    ok = _sys({"evento": "login_ok", "usuario": "Maria", "ip": "203.0.113.3"})
     assert ok["status_id"] == 1 and ok["time"] == QUANDO   # sem "quando": a hora do envelope
 
 
-def test_agrogestor_conta():
-    troca = _agro({"evento": "pin_trocado", "usuario_id": 7, "usuario": "Maria", "por_id": 1, "por": "joao",
-                   "ip": "10.0.0.5"})
+def test_systemagro_e_agrogestor_geram_mesmo_ocsf():
+    base = {"quando": "2026-12-20T13:05:00.000Z", "evento": "senha_confirmada", "motivo": "abrir_folha",
+            "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador", "ip": "203.0.113.10"}
+    novo = _sys(base | {"origem": "systemagro-campo"}, formato="systemagro-campo")
+    antigo = _sys(base | {"origem": "agrogestor-campo"}, formato="agrogestor-campo")
+    assert novo["metadata"]["parser"] == "systemagro-campo@1"
+    assert antigo["metadata"]["parser"] == "agrogestor-campo@1"
+    assert {k: v for k, v in novo.items() if k != "metadata"} == {
+        k: v for k, v in antigo.items() if k != "metadata"
+    }
+
+
+def test_systemagro_conta():
+    troca = _sys({"evento": "pin_trocado", "usuario_id": 7, "usuario": "Maria", "por_id": 1, "por": "joao",
+                  "ip": "10.0.0.5"})
     assert (troca["class_uid"], troca["activity_id"]) == (3001, 3)
     assert troca["actor"]["user"] == {"name": "joao", "uid": "1"} and troca["user"]["name"] == "Maria"
-    assert _agro({"evento": "conta_criada", "usuario": "Zé", "por": "terminal"})["activity_id"] == 1
-    assert _agro({"evento": "usuario_bloqueado", "usuario": "Zé"})["activity_id"] == 9
+    assert _sys({"evento": "conta_criada", "usuario": "Zé", "por": "terminal"})["activity_id"] == 1
+    assert _sys({"evento": "usuario_bloqueado", "usuario": "Zé"})["activity_id"] == 9
 
 
-def test_agrogestor_conta_desativada():
-    corpo = _agro({
+def test_systemagro_conta_desativada():
+    corpo = _sys({
         "quando": "2026-12-20T13:07:00.000Z",
-        "origem": "agrogestor-campo",
+        "origem": "systemagro-campo",
         "evento": "conta_desativada",
         "usuario_id": 4,
         "usuario": "Trabalhador Exemplo",
@@ -220,10 +232,10 @@ def test_agrogestor_conta_desativada():
     assert corpo["src_endpoint"] == {"ip": "203.0.113.10"}
 
 
-def test_agrogestor_conta_reativada():
-    corpo = _agro({
+def test_systemagro_conta_reativada():
+    corpo = _sys({
         "quando": "2026-12-20T13:08:00.000Z",
-        "origem": "agrogestor-campo",
+        "origem": "systemagro-campo",
         "evento": "conta_reativada",
         "usuario_id": 4,
         "usuario": "Trabalhador Exemplo",
@@ -238,10 +250,10 @@ def test_agrogestor_conta_reativada():
     assert corpo["unmapped"]["papel"] == "trabalhador"
 
 
-def test_agrogestor_senha_confirmada():
-    corpo = _agro({
+def test_systemagro_senha_confirmada():
+    corpo = _sys({
         "quando": "2026-12-20T13:06:00.000Z",
-        "origem": "agrogestor-campo",
+        "origem": "systemagro-campo",
         "evento": "senha_confirmada",
         "motivo": "novo_administrador",
         "usuario_id": 1,
@@ -256,10 +268,10 @@ def test_agrogestor_senha_confirmada():
     assert corpo["unmapped"]["papel"] == "administrador"
 
 
-def test_agrogestor_senha_confirmada_abrir_folha():
-    corpo = _agro({
+def test_systemagro_senha_confirmada_abrir_folha():
+    corpo = _sys({
         "quando": "2026-12-20T13:05:00.000Z",
-        "origem": "agrogestor-campo",
+        "origem": "systemagro-campo",
         "evento": "senha_confirmada",
         "motivo": "abrir_folha",
         "usuario_id": 1,
@@ -275,11 +287,11 @@ def test_agrogestor_senha_confirmada_abrir_folha():
     assert corpo["unmapped"]["papel"] == "administrador"
 
 
-def test_agrogestor_entrada_estranha():
-    assert _agro("não é json") is None
-    assert _agro("[1, 2]") is None
-    assert _agro({"evento": "lancamento_aprovado"}) is None         # evento que o leitor não conhece
-    corpo = _agro({"evento": "login_falhou", "ip": "999.1.1.1", "usuario": {"x": 1}, "papel": "a" * 500})
+def test_systemagro_entrada_estranha():
+    assert _sys("não é json") is None
+    assert _sys("[1, 2]") is None
+    assert _sys({"evento": "lancamento_aprovado"}) is None         # evento que o leitor não conhece
+    corpo = _sys({"evento": "login_falhou", "ip": "999.1.1.1", "usuario": {"x": 1}, "papel": "a" * 500})
     assert corpo["src_endpoint"] == {"ip": None} and corpo["user"]["name"] is None
     assert len(corpo["unmapped"]["papel"]) == 120
 
