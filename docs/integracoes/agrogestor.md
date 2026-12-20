@@ -15,7 +15,7 @@ flowchart LR
     CW -->|"logs:FilterLogEvents\n(papel IAM da EC2)"| COL["coletor-cloudwatch\n(perfil coletor)"]
     COL -->|"POST /api/eventos\nchave ios_... + id_origem"| API["API FastAPI\n(127.0.0.1)"]
     API -->|"SHA-256 + OCSF"| MONGO[("MongoDB\neventos · evidencias")]
-    MONGO --> MOTOR["Motor de correlação\n(regras 15 e 20–26)"]
+    MONGO --> MOTOR["Motor de correlação\n(regras 15 e 20–29)"]
     MOTOR --> INC[("Incidente com SLA\nMySQL e painel SOC")]
 ```
 
@@ -193,9 +193,38 @@ docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroo
 
 A última linha da saída deve mostrar `regras de banco de dados conferidas`.
 
-## 8. As regras (20 a 26)
+Em seguida, aplique também as regras de equipe e folha (27 a 29):
 
-Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `agrogestor-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala estas sete regras:
+```bash
+cd /opt/iosephus/app
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
+  < db/mysql/05_regras_equipe_e_folha.sql
+```
+
+A última linha da saída deve mostrar `regras de equipe e folha conferidas`.
+
+## 8. Eventos do `agrogestor-campo` e regras (20 a 29)
+
+### Eventos reconhecidos (`logs/seguranca.log`)
+
+Cada linha JSON (sem PIN, senha nem salário) é normalizada pelo leitor `api/app/normalizacao/agrogestor.py`:
+
+| `evento` | Quando acontece | OCSF (`class_uid` / `activity_id` / `status_id`) | Campos relevantes |
+|---|---|---|---|
+| `login_ok` | Entrada bem-sucedida (celular ou painel) | `3002` / `1` / `1` | `usuario`, `usuario_id`, `papel`, `ip` |
+| `login_falhou` | Erro de PIN/senha (inclusive na reconfirmação) | `3002` / `1` / `2` | `motivo` (`pin_errado`, `usuario_inexistente`, `travado`, `bloqueado`, `limite_endereco`), `usuario`, `papel`, `ip` |
+| `senha_confirmada` | Senha digitada de novo e aceita antes de ação sensível | `3002` / `1` / `1` | `motivo` (`abrir_folha`, `novo_administrador`, `trocar_senha_administrador`, `desativar_administrador`, `reativar_administrador`, `trocar_minha_senha`), `usuario`, `papel`, `ip` |
+| `conta_criada` | Novo trabalhador ou administrador criado (site ou terminal) | `3001` / `1` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `conta_reativada` | Acesso de trabalhador ou administrador devolvido | `3001` / `2` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `pin_trocado` | PIN de trabalhador ou senha de administrador trocada | `3001` / `3` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `conta_desativada` | Acesso de trabalhador ou administrador encerrado | `3001` / `5` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `usuario_bloqueado` | Conta bloqueada após erros seguidos | `3001` / `9` / `1` | `usuario`, `usuario_id`, `papel`, `ip` |
+
+Eventos desconhecidos entram apenas com o log bruto, sem derrubar o lote.
+
+### Regras (20 a 29)
+
+Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `agrogestor-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala as regras **20 a 26** e o arquivo `db/mysql/05_regras_equipe_e_folha.sql` instala as regras **27 a 29**:
 
 | ID | Nome | O que dispara | Tipo | Severidade | MITRE | Estado inicial |
 |---|---|---|---|---|---|---|
@@ -206,6 +235,9 @@ Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre
 | 24 | Muitos PINs errados no celular do AgroGestor | 10 falhas de login do mesmo IP em até 15 min (`classe_ocsf: 3002`, `status: 2`) em `agrogestor-campo` | `limiar_por_ip` | `MEDIA` | `T1110.001` | Ativa |
 | 25 | Conta do celular do AgroGestor criada ou com PIN trocado | `conta_criada` ou `pin_trocado` (`classe_ocsf: 3001`, atividades `1` e `3`) em `agrogestor-campo` | `evento_unico` | `BAIXA` | `T1098` | Ativa |
 | 26 | Login no banco de dados vindo de um IP fora da lista | 1 login bem-sucedido em 60 min (`classe_ocsf: 3002`, `status: 1`) vindo de IP fora de `ip_fora_de` | `limiar_por_ip` | `ALTA` | `T1078` | **Desligada** |
+| 27 | Administrador criado no AgroGestor | `conta_criada` (`3001`, atividade `1`) com `unmapped.papel = administrador` em `agrogestor-campo` | `evento_unico` | `MEDIA` | `T1136` | Ativa |
+| 28 | Administrador desativado no AgroGestor | `conta_desativada` (`3001`, atividade `5`) com `unmapped.papel = administrador` em `agrogestor-campo` | `evento_unico` | `MEDIA` | `T1098` | Ativa |
+| 29 | Folha de pagamento aberta no AgroGestor | `senha_confirmada` (`3002`, atividade `1`, `status: 1`) com `unmapped.motivo = abrir_folha` em `agrogestor-campo` | `evento_unico` | `BAIXA` | `T1213` | Ativa |
 
 ### Como ligar a regra 26
 
@@ -256,3 +288,13 @@ UPDATE regras_deteccao
 | `ResourceNotFoundException` nos logs | `regiao` errada ou nome do `grupo` no `fontes.json` não existe ainda no CloudWatch Logs. |
 | `AccessDeniedException` ao chamar `FilterLogEvents` | Falta a permissão `-c coletor_grupos_logs=...` no `cdk deploy` (passo 6), o ARN não tem `:*` no fim, ou o RDS está em outra conta da AWS. |
 | Coletor ficou parado ou a API caiu | Não há perda imediata: o ponto de leitura fica salvo no volume Docker `coletor-estado` (`/estado/cloudwatch.json`) e só avança depois que a API confirma o lote (`201`). Ao voltar, o coletor retoma de onde parou com sobreposição de 15 min, sem duplicar eventos (graças ao `id_origem`). |
+
+## Para o Claude conferir
+
+1. **Regra 28 — troca de senha de administrador por outra pessoa (`por != usuario`)**: `FiltroEventos.campos` em `api/app/motor.py` aceita apenas igualdade com lista de constantes (`$in`), sem comparar dois campos do mesmo documento. Por isso, a regra 28 cobre apenas `conta_desativada` com `papel = administrador`. Alternativas para cobrir também a troca por terceiros: o AgroGestor gravar um `motivo` explícito em `pin_trocado` (ex.: `por_terceiro`) ou adicionar uma opção declarativa no `motor.py`.
+2. **Regra 29 — versão desligada fora do horário comercial (22h–6h de Brasília)**: `EventoUnico` e `FiltroEventos` usam `extra="forbid"` e não suportam faixa horária nem fuso horário. Nenhum campo foi inventado no motor; a regra 29 ficou ativa como trilha simples em severidade `BAIXA` (a menor aceita pelo schema).
+3. **Sobreposição entre regra 25 e regra 27**: como a regra 25 (`BAIXA`) dispara em qualquer `conta_criada` de `agrogestor-campo` e não foi alterada, criar um administrador dispara **tanto** a 25 (`BAIXA`) quanto a 27 (`MEDIA`). Vale decidir se a 25 deve continuar assim ou filtrar apenas `papel = trabalhador` numa revisão futura.
+4. **Observações no AgroGestor (`main` `cf1265b`) e no motor**:
+   - O docstring de `lib/logs/registro_seguranca.dart` no AgroGestor ainda lista só os 5 eventos antigos (não menciona `senha_confirmada`, `conta_desativada` nem `conta_reativada`).
+   - A importação CSV da folha e `encerrarSessoes` isolado não emitem evento em `seguranca.log` (caso deseje trilha de importação em massa da folha ou derrubada manual de sessões).
+   - Em `_evento_unico` (`api/app/motor.py`), o campo `descricao` não exibe `unmapped.motivo`, então o alerta da regra 29 diz `senha_confirmada por Dono Exemplo de 203.0.113.10` sem repetir `abrir_folha` na frase (o motivo continua preservado na evidência OCSF).
