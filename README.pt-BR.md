@@ -49,7 +49,7 @@ O Iosephus parte de um princípio claro de persistência poliglota:
 
 ```mermaid
 flowchart LR
-    C["Coletores\nWindows · PostgreSQL · MySQL · AgroGestor\nCloudWatch Logs · Simulador"] -->|"POST /api/eventos\nchave própria por coletor"| API["API FastAPI\nconta ios_api"]
+    C["Coletores\nWindows · PostgreSQL · MySQL · SystemAgro\nCloudWatch Logs · Simulador"] -->|"POST /api/eventos\nchave própria por coletor"| API["API FastAPI\nconta ios_api"]
     API -->|"SHA-256 do evento inteiro\n+ corpo OCSF derivado"| MONGO[("MongoDB 8.0\neventos (TTL 180 d) · alertas\nevidencias (só acréscimo)")]
     MOTOR["Motor (worker)\nconta ios_motor\num líder por vez"] -->|"lê o corpo OCSF\na cada 30 s"| MONGO
     MOTOR -->|"1. copia a evidência"| MONGO
@@ -92,9 +92,9 @@ Se o processo cair entre os passos, a **reconciliação** (a cada 5 min) termina
 - **Motor de correlação (processo `motor`)**
   - Processo próprio. Pode haver mais de um de pé: uma trava no MySQL (`GET_LOCK`) garante que **só um** roda os ciclos, e o reserva assume em até 30 s se o líder cair. `/api/saude` mostra o último ciclo.
   - Busca pelo **horário de chegada** (com um checkpoint e 2 min de sobreposição), mas mede a janela pelo **horário do evento**: log atrasado, fora de ordem ou reenviado continua sendo detectado.
-  - **Regra 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 ou mais falhas de login seguidas de um login bem-sucedido, do mesmo IP contra o mesmo ativo, em 10 minutos. Como lê o corpo OCSF (classe Authentication 3002), a mesma regra pega **RDP no Windows** (eventos 4625/4624), **senha errada no PostgreSQL ou no MySQL** (`mysql-audit`) e **logins do celular do AgroGestor** (`agrogestor-campo`).
-  - **Dois tipos declarativos** cobrem bancos de dados e o AgroGestor (`db/mysql/04_regras_banco_de_dados.sql`, regras 20–26, com a 26 desligada; e `db/mysql/05_regras_equipe_e_folha.sql`, regras 27–29):
-    - `evento_unico`: abre um alerta por evento que passa num `filtro` declarativo (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), como `GRANT`/`REVOKE`, mudança de conta, `DROP`/`TRUNCATE` ou conta/PIN alterado no AgroGestor. Eventos repetidos do mesmo IP contra o mesmo ativo caem no incidente já aberto.
+  - **Regra 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 ou mais falhas de login seguidas de um login bem-sucedido, do mesmo IP contra o mesmo ativo, em 10 minutos. Como lê o corpo OCSF (classe Authentication 3002), a mesma regra pega **RDP no Windows** (eventos 4625/4624), **senha errada no PostgreSQL ou no MySQL** (`mysql-audit`) e **logins do celular do SystemAgro** (`systemagro-campo`, apelido `agrogestor-campo`).
+  - **Dois tipos declarativos** cobrem bancos de dados e o SystemAgro (`db/mysql/04_regras_banco_de_dados.sql`, regras 20–26, com a 26 desligada; e `db/mysql/05_regras_equipe_e_folha.sql`, regras 27–29):
+    - `evento_unico`: abre um alerta por evento que passa num `filtro` declarativo (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), como `GRANT`/`REVOKE`, mudança de conta, `DROP`/`TRUNCATE` ou conta/PIN alterado no SystemAgro. Eventos repetidos do mesmo IP contra o mesmo ativo caem no incidente já aberto.
     - `limiar_por_ip`: conta `N` eventos do mesmo IP contra o mesmo ativo em `janela_min` minutos (por exemplo, senhas erradas sem acerto ou login vindo de fora da lista CIDR `ip_fora_de`).
   - Deduplicação atômica (chave única por ataque e janela); ataques seguidos contra o mesmo alvo entram **no incidente que já está aberto**. Uma regra com defeito é isolada e não para as outras.
   - Enriquece com `indicadores_ameaca` (IoCs): IP malicioso conhecido eleva a severidade para `CRITICA`.
@@ -228,7 +228,7 @@ O campo `fonte.formato` escolhe o parser que traduz o log para OCSF:
 | `windows-security` | XML dos eventos 4624 e 4625 do log de Segurança | Authentication `3002` (sucesso ou falha) |
 | `postgresql` | Linha de log do RDS/Aurora, ou de um PostgreSQL com `log_line_prefix = '%t:%r:%u@%d:[%p]:'` e `log_connections = on`; com e sem `pgaudit` | `3002` para login; `6005` para consulta e escrita; `3005` para `GRANT`/`REVOKE`; `3001` para papéis |
 | `mysql-audit` | Linhas CSV do plugin de auditoria do MariaDB (`server_audit` / RDS para MySQL `MARIADB_AUDIT_PLUGIN` exportado como `audit`) | `3002` para login; `6005` para consultas DDL/DML; `3005` para `GRANT`/`REVOKE`; `3001` para usuários e papéis |
-| `agrogestor-campo` | Uma linha JSON por evento do log de segurança do celular do AgroGestor (`logs/seguranca.log`) | `3002` para login e reconfirmação de senha (`login_ok`, `login_falhou`, `senha_confirmada`); `3001` para mudanças de conta (`conta_criada`, `conta_reativada`, `pin_trocado`, `conta_desativada`, `usuario_bloqueado`) |
+| `systemagro-campo` (apelido `agrogestor-campo`) | Uma linha JSON por evento do log de segurança do celular do SystemAgro (`logs/seguranca.log`) | `3002` para login e reconfirmação de senha (`login_ok`, `login_falhou`, `senha_confirmada`); `3001` para mudanças de conta (`conta_criada`, `conta_reativada`, `pin_trocado`, `conta_desativada`, `usuario_bloqueado`) |
 
 Cada evento também aceita o campo opcional `id_origem` (por exemplo, o `eventId` do CloudWatch Logs): o mesmo `id_origem` do mesmo coletor nunca entra duas vezes, mesmo em outro lote, permitindo releitura com sobreposição sem duplicar eventos.
 
@@ -256,7 +256,7 @@ A regra 15 foi conferida contra um **PostgreSQL 17 de verdade**: 25 senhas errad
 
 O serviço opcional `coletor-cloudwatch` (`docker-compose.yml`, ligado com `COMPOSE_PROFILES=coletor`) busca os grupos do AWS CloudWatch Logs listados em `coletores/fontes.json` (modelo em `coletores/fontes.exemplo.json`), envia para `POST /api/eventos` com uma chave de coletor (`coletor-criar`) e guarda até onde leu no volume Docker `coletor-estado`. Não guarda senha de banco, não abre porta e usa o papel IAM da EC2 pelo IMDSv2 — dando só leitura (`logs:FilterLogEvents`) nos grupos informados via `-c coletor_grupos_logs=ARN1,ARN2` no CDK.
 
-Passo a passo completo para ligar o **AgroGestor** (RDS MySQL + log de segurança do celular): [`docs/integracoes/agrogestor.md`](docs/integracoes/agrogestor.md).
+Passo a passo completo para ligar o **SystemAgro** (RDS MySQL + log de segurança do celular): [`docs/integracoes/systemagro.md`](docs/integracoes/systemagro.md).
 
 ---
 
@@ -415,7 +415,7 @@ Desligada, a instância custa só o disco e os backups. Com `-c email_alerta=...
 ```bash
 pip install -r api/requirements-dev.txt
 
-# Suíte da API (138 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
+# Suíte da API (139 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
 # GRANTs, roles, $jsonSchema e TTL da produção. Sobe os bancos, testa e apaga tudo no fim.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # argumentos vão para o pytest
@@ -433,7 +433,7 @@ O que a suíte cobre, entre outras coisas:
 - **Custódia**: role sem `update` em evidência, evidência adulterada no MongoDB, histórico reescrito como root (corrente quebrada), gatilhos que barram voltar status ou mudar o cliente, `GRANT`s de cada conta (`1142`/`1143`).
 - **Motor**: evento atrasado, fora de ordem e reenviado; dois motores ao mesmo tempo; agrupamento no incidente aberto; SLA do provedor; regra com defeito isolada; força bruta no PostgreSQL; falhas no mesmo segundo do sucesso; `evento_unico`, `limiar_por_ip`, `ip_fora_de` e regras 20–29.
 - **Autenticação**: login em dois passos, código repetido recusado, limite de códigos, Sair, troca de senha derrubando sessões, teto da renovação, tokens forjados, limitador valendo **entre 4 processos**, vetores de teste da RFC 6238.
-- **Ingestão**: chave revogada, vencida ou de outra organização, reenvio de lote, deduplicação por `id_origem` entre lotes, relógio fora da faixa, inteiro maior que 64 bits, parsers OCSF (`windows-security`, `postgresql`, `mysql-audit`, `agrogestor-campo`).
+- **Ingestão**: chave revogada, vencida ou de outra organização, reenvio de lote, deduplicação por `id_origem` entre lotes, relógio fora da faixa, inteiro maior que 64 bits, parsers OCSF (`windows-security`, `postgresql`, `mysql-audit`, `systemagro-campo` / apelido `agrogestor-campo`).
 - **Coletor CloudWatch e CDK**: releitura com sobreposição, persistência do estado, tratamento de `422`/`429`, `ignorar_se_contem` e política IAM mínima `logs:FilterLogEvents` (`coletor_grupos_logs`).
 - **Worker**: só um líder por vez, e o líder que morre solta a trava.
 
@@ -461,12 +461,12 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── coletores.py           # Chaves de coletor: criar, conferir, revogar, listar
 │   │   ├── coletor_cloudwatch.py  # Coletor do CloudWatch Logs (perfil opcional coletor)
 │   │   ├── ingestao.py            # POST /api/eventos: validação, idempotência, relógio, hash, OCSF
-│   │   ├── normalizacao/          # Parsers para OCSF: windows.py, postgresql.py, mysql_audit.py, agrogestor.py
+│   │   ├── normalizacao/          # Parsers para OCSF: windows.py, postgresql.py, mysql_audit.py, systemagro.py
 │   │   ├── motor.py               # Correlação, promoção e reconciliação
 │   │   ├── incidentes.py          # Fila, KPIs, detalhe com integridade, assumir, mudar status
 │   │   ├── cli.py                 # CLI de administração
 │   │   └── static/                # Dashboard SOC (HTML/CSS/JS puro, CSP restrita)
-│   └── tests/                     # 138 testes: conftest.py sobe as contas de cada processo
+│   └── tests/                     # 139 testes: conftest.py sobe as contas de cada processo
 ├── coletores/
 │   └── fontes.exemplo.json        # Exemplo de configuração das fontes do CloudWatch Logs
 ├── db/
@@ -474,8 +474,8 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── 01_schema.sql          # 18 tabelas InnoDB, gatilhos de custódia, versão do schema
 │   │   ├── 02_usuarios.sh         # Contas ios_api, ios_motor e ios_admin com GRANT mínimo
 │   │   ├── 03_seed_demo.sql       # Prefeitura de Vale Verde: orgs, SLAs, usuários, BlueKeep, Regra 15
-│   │   ├── 04_regras_banco_de_dados.sql # Regras 20–26 (banco de dados e AgroGestor)
-│   │   └── 05_regras_equipe_e_folha.sql # Regras 27–29 (equipe e folha do AgroGestor)
+│   │   ├── 04_regras_banco_de_dados.sql # Regras 20–26 (banco de dados e SystemAgro)
+│   │   └── 05_regras_equipe_e_folha.sql # Regras 27–29 (equipe e folha do SystemAgro)
 │   └── mongo/
 │       └── 01_init.js             # Papéis por processo, $jsonSchema, índices, TTL, evidencias, IoC de demonstração
 ├── infra/
@@ -490,7 +490,7 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   └── atualizar_ec2.sh           # Atualização na EC2 (chamado pelo SSM)
 ├── docs/
 │   ├── auditoria-e-evolucao.md    # Auditoria do código e plano de evolução em 4 fases
-│   └── integracoes/agrogestor.md  # Guia de ligação com o AgroGestor
+│   └── integracoes/systemagro.md  # Guia de ligação com o SystemAgro
 ├── .github/                       # CI (actions fixadas por SHA) e Dependabot
 └── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + API + motor + CLI (admin) + coletor CloudWatch (coletor)
 ```
@@ -502,7 +502,7 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 A Fase 1 do [plano de evolução](docs/auditoria-e-evolucao.md) (fundação: integridade, motor, autenticação, coletores e o primeiro banco monitorado) está implementada. As próximas:
 
 **Fase 2, detecção de banco de dados nos dois planos** (em andamento):
-- [x] Leitor do MySQL (plugin de auditoria do MariaDB) e do log de segurança do AgroGestor.
+- [x] Leitor do MySQL (plugin de auditoria do MariaDB) e do log de segurança do SystemAgro.
 - [x] Regras de privilégio, conta, esquema e força bruta (`evento_unico`, `limiar_por_ip`, regras 20–29).
 - [x] Logs do RDS (e EC2) pelo coletor do CloudWatch Logs.
 - [ ] Leitor do MongoDB.
