@@ -215,7 +215,7 @@ def test_regras_do_arquivo_existem_e_rodar_de_novo_nao_muda_nada(mysql_root):
 
     sql = (Path(__file__).resolve().parents[2] / "db" / "mysql" / "04_regras_banco_de_dados.sql").read_text("utf-8")
     with mysql_root.connect() as c:
-        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 20 AND 29")).all()
+        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 20 AND 26")).all()
     assert [r.id for r in antes] == [20, 21, 22, 23, 24, 25, 26]
     sem_comentarios = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
     with mysql_root.begin() as c:
@@ -223,7 +223,73 @@ def test_regras_do_arquivo_existem_e_rodar_de_novo_nao_muda_nada(mysql_root):
             if comando:
                 c.exec_driver_sql(comando)
     with mysql_root.connect() as c:
-        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 20 AND 29")).all()
+        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 20 AND 26")).all()
+    assert depois == antes
+
+
+def test_regra_27_administrador_criado(cliente_api, chave, correlacionar, mongo_root):
+    agora = _agora() - timedelta(minutes=1)
+    _enviar(cliente_api, chave, [
+        _agro(agora, evento="conta_criada", usuario_id=7, usuario="Gerente Exemplo", papel="administrador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.10"),
+        _agro(agora, evento="conta_criada", usuario_id=8, usuario="Trabalhador Exemplo", papel="trabalhador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.11"),
+    ])
+    correlacionar()
+    [alerta] = _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.10"})
+    assert alerta["severidade"] == "MEDIA" and alerta["status"] == "PROMOVIDO"
+    assert alerta["resumo"]["usuarios"] == ["Dono Exemplo", "Gerente Exemplo"]
+    assert _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.11"}) == []
+
+
+def test_regra_28_administrador_desativado(cliente_api, chave, correlacionar, mongo_root):
+    agora = _agora() - timedelta(minutes=1)
+    _enviar(cliente_api, chave, [
+        _agro(agora, evento="conta_desativada", usuario_id=7, usuario="Gerente Exemplo", papel="administrador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.12"),
+        _agro(agora, evento="conta_desativada", usuario_id=4, usuario="Trabalhador Exemplo", papel="trabalhador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.13"),
+        _agro(agora, evento="conta_reativada", usuario_id=7, usuario="Gerente Exemplo", papel="administrador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.13"),
+    ])
+    correlacionar()
+    [alerta] = _alertas(mongo_root, 28, **{"resumo.ip_origem": "203.0.113.12"})
+    assert alerta["severidade"] == "MEDIA" and alerta["status"] == "PROMOVIDO"
+    assert alerta["resumo"]["usuarios"] == ["Dono Exemplo", "Gerente Exemplo"]
+    assert _alertas(mongo_root, 28, **{"resumo.ip_origem": "203.0.113.13"}) == []
+
+
+def test_regra_29_folha_de_pagamento_aberta(cliente_api, chave, correlacionar, mongo_root):
+    agora = _agora() - timedelta(minutes=1)
+    _enviar(cliente_api, chave, [
+        _agro(agora, evento="senha_confirmada", motivo="abrir_folha", usuario_id=1, usuario="Dono Exemplo",
+              papel="administrador", ip="203.0.113.14"),
+        _agro(agora, evento="senha_confirmada", motivo="novo_administrador", usuario_id=1, usuario="Dono Exemplo",
+              papel="administrador", ip="203.0.113.15"),
+        _agro(agora, evento="login_falhou", motivo="pin_errado", usuario_id=1, usuario="Dono Exemplo",
+              papel="administrador", ip="203.0.113.15"),
+    ])
+    correlacionar()
+    [alerta] = _alertas(mongo_root, 29, **{"resumo.ip_origem": "203.0.113.14"})
+    assert alerta["severidade"] == "BAIXA" and alerta["status"] == "PROMOVIDO"
+    assert alerta["resumo"]["usuarios"] == ["Dono Exemplo"]
+    assert _alertas(mongo_root, 29, **{"resumo.ip_origem": "203.0.113.15"}) == []
+
+
+def test_regras_equipe_e_folha_existem_e_rodar_de_novo_nao_muda_nada(mysql_root):
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[2] / "db" / "mysql" / "05_regras_equipe_e_folha.sql").read_text("utf-8")
+    with mysql_root.connect() as c:
+        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 27 AND 29")).all()
+    assert [r.id for r in antes] == [27, 28, 29]
+    sem_comentarios = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
+    with mysql_root.begin() as c:
+        for comando in (p.strip() for p in sem_comentarios.split(";")):
+            if comando:
+                c.exec_driver_sql(comando)
+    with mysql_root.connect() as c:
+        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 27 AND 29")).all()
     assert depois == antes
 
 
