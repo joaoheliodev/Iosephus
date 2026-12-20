@@ -1,6 +1,6 @@
--- Regras de equipe e folha do AgroGestor (log de segurança logs/seguranca.log, formato agrogestor-campo).
+-- Regras de equipe e folha do SystemAgro (log de segurança logs/seguranca.log, formato systemagro-campo ou apelido agrogestor-campo).
 -- Roda sozinho na primeira subida (docker-entrypoint-initdb.d). Num Iosephus que já está no ar, rode à mão,
--- quantas vezes quiser (uma regra que já existe não muda):
+-- quantas vezes quiser (uma regra que já existe NÃO muda, nem os textos nem o filtro):
 --   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
 --     < db/mysql/05_regras_equipe_e_folha.sql
 --
@@ -19,27 +19,27 @@ INSERT INTO regras_deteccao (id, nome, tecnica_mitre, severidade, condicao, ativ
 SELECT r.id, r.nome, r.tecnica, r.severidade, r.condicao, r.ativa, @autor
   FROM (
     -- Administrador criado pelo site ou terminal (conta_criada com papel = administrador).
-    SELECT 27 AS id, 'Administrador criado no AgroGestor' AS nome, 'T1136' AS tecnica,
+    SELECT 27 AS id, 'Administrador criado no SystemAgro' AS nome, 'T1136' AS tecnica,
            'MEDIA' AS severidade, TRUE AS ativa,
            '{"tipo": "evento_unico",
-             "filtro": {"classe_ocsf": 3001, "atividades": [1], "formatos": ["agrogestor-campo"],
+             "filtro": {"classe_ocsf": 3001, "atividades": [1], "formatos": ["systemagro-campo", "agrogestor-campo"],
                         "campos": {"unmapped.papel": ["administrador"]}}}' AS condicao
     UNION ALL
     -- Administrador desativado (conta_desativada com papel = administrador).
     -- Nota: FiltroEventos.campos em api/app/motor.py não compara dois campos entre si (por != usuario),
     -- então a troca de senha de administrador por outra pessoa (pin_trocado) ficou anotada em
-    -- "Para o Claude conferir" em docs/integracoes/agrogestor.md.
-    SELECT 28, 'Administrador desativado no AgroGestor', 'T1098', 'MEDIA', TRUE,
+    -- "Para o Claude conferir" em docs/integracoes/systemagro.md.
+    SELECT 28, 'Administrador desativado no SystemAgro', 'T1098', 'MEDIA', TRUE,
            '{"tipo": "evento_unico",
-             "filtro": {"classe_ocsf": 3001, "atividades": [5], "formatos": ["agrogestor-campo"],
+             "filtro": {"classe_ocsf": 3001, "atividades": [5], "formatos": ["systemagro-campo", "agrogestor-campo"],
                         "campos": {"unmapped.papel": ["administrador"]}}}'
     UNION ALL
     -- Trilha de abertura da folha de pagamento (senha_confirmada com motivo = abrir_folha).
     -- BAIXA é a menor severidade aceita em regras_deteccao. O motor não tem filtro de faixa horária
-    -- (22h–6h de Brasília), então não há versão desligada por horário (anotado em docs/integracoes/agrogestor.md).
-    SELECT 29, 'Folha de pagamento aberta no AgroGestor', 'T1213', 'BAIXA', TRUE,
+    -- (22h–6h de Brasília), então não há versão desligada por horário (anotado em docs/integracoes/systemagro.md).
+    SELECT 29, 'Folha de pagamento aberta no SystemAgro', 'T1213', 'BAIXA', TRUE,
            '{"tipo": "evento_unico",
-             "filtro": {"classe_ocsf": 3002, "atividades": [1], "status": 1, "formatos": ["agrogestor-campo"],
+             "filtro": {"classe_ocsf": 3002, "atividades": [1], "status": 1, "formatos": ["systemagro-campo", "agrogestor-campo"],
                         "campos": {"unmapped.evento": ["senha_confirmada"],
                                    "unmapped.motivo": ["abrir_folha"]}}}'
   ) AS r

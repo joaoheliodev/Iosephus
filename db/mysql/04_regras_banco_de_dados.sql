@@ -1,6 +1,6 @@
--- Regras de banco de dados (MySQL/MariaDB pelo plugin de auditoria, PostgreSQL) e do AgroGestor.
+-- Regras de banco de dados (MySQL/MariaDB pelo plugin de auditoria, PostgreSQL) e do SystemAgro.
 -- Roda sozinho na primeira subida (docker-entrypoint-initdb.d). Num Iosephus que já está no ar, rode à mão,
--- quantas vezes quiser (uma regra que já existe não muda):
+-- quantas vezes quiser (uma regra que já existe NÃO muda, nem os textos nem o filtro):
 --   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
 --     < db/mysql/04_regras_banco_de_dados.sql
 --
@@ -42,15 +42,15 @@ SELECT r.id, r.nome, r.tecnica, r.severidade, r.condicao, r.ativa, @autor
            '{"tipo": "limiar_por_ip", "limiar": 10, "janela_min": 10,
              "filtro": {"classe_ocsf": 3002, "status": 2, "formatos": ["mysql-audit", "postgresql"]}}'
     UNION ALL
-    -- O AgroGestor já bloqueia o trabalhador depois de 5 PINs errados e o aparelho depois de 20; aqui o
+    -- O SystemAgro já bloqueia o trabalhador depois de 5 PINs errados e o aparelho depois de 20; aqui o
     -- objetivo é o SOC ficar sabendo e guardar a prova
-    SELECT 24, 'Muitos PINs errados no celular do AgroGestor', 'T1110.001', 'MEDIA', TRUE,
+    SELECT 24, 'Muitos PINs errados no celular do SystemAgro', 'T1110.001', 'MEDIA', TRUE,
            '{"tipo": "limiar_por_ip", "limiar": 10, "janela_min": 15,
-             "filtro": {"classe_ocsf": 3002, "status": 2, "formatos": ["agrogestor-campo"]}}'
+             "filtro": {"classe_ocsf": 3002, "status": 2, "formatos": ["systemagro-campo", "agrogestor-campo"]}}'
     UNION ALL
-    SELECT 25, 'Conta do celular do AgroGestor criada ou com PIN trocado', 'T1098', 'BAIXA', TRUE,
+    SELECT 25, 'Conta do celular do SystemAgro criada ou com PIN trocado', 'T1098', 'BAIXA', TRUE,
            '{"tipo": "evento_unico",
-             "filtro": {"classe_ocsf": 3001, "atividades": [1, 3], "formatos": ["agrogestor-campo"]}}'
+             "filtro": {"classe_ocsf": 3001, "atividades": [1, 3], "formatos": ["systemagro-campo", "agrogestor-campo"]}}'
     UNION ALL
     -- Desligada: as redes dependem de cada instalação. Ponha o IP privado da EC2 da aplicação e o seu, e ligue:
     --   UPDATE regras_deteccao SET ativa = TRUE, versao = versao + 1,

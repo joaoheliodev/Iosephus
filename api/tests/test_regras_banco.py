@@ -1,7 +1,7 @@
-"""Regras de banco de dados e do AgroGestor (db/mysql/04_regras_banco_de_dados.sql), de ponta a ponta.
+"""Regras de banco de dados e do SystemAgro (db/mysql/04_regras_banco_de_dados.sql), de ponta a ponta.
 
 Os eventos entram pela API como o coletor do CloudWatch mandaria (linha do plugin de auditoria do MySQL,
-linha JSON do log de segurança do AgroGestor); o motor roda com a conta dele. Cada teste usa um IP próprio
+linha JSON do log de segurança do SystemAgro); o motor roda com a conta dele. Cada teste usa um IP próprio
 da faixa de documentação 192.0.2.0/24.
 """
 import json
@@ -15,7 +15,8 @@ from app import coletor_cloudwatch as coletor
 pytestmark = pytest.mark.bancos
 
 MYSQL = {"tipo": "banco_dados", "produto": "MySQL 8.0 (RDS)", "formato": "mysql-audit"}
-AGRO = {"tipo": "autenticacao", "produto": "AgroGestor", "formato": "agrogestor-campo"}
+SYS = {"tipo": "autenticacao", "produto": "SystemAgro", "formato": "systemagro-campo"}
+AGRO_ANTIGO = {"tipo": "autenticacao", "produto": "SystemAgro", "formato": "agrogestor-campo"}
 
 
 def _agora() -> datetime:
@@ -33,9 +34,10 @@ def _mysql(quando: datetime, *args, **kwargs) -> dict:
             "bruto": _linha(quando, *args, **kwargs)}
 
 
-def _agro(quando: datetime, **campos) -> dict:
-    linha = {"quando": quando.isoformat().replace("+00:00", "Z"), "origem": "agrogestor-campo"} | campos
-    return {"organizacao_id": 7, "ativo_id": 42, "ocorrido_em": quando.isoformat(), "fonte": AGRO,
+def _agro(quando: datetime, *, formato: str = "systemagro-campo", **campos) -> dict:
+    linha = {"quando": quando.isoformat().replace("+00:00", "Z"), "origem": formato} | campos
+    fonte = AGRO_ANTIGO if formato == "agrogestor-campo" else SYS
+    return {"organizacao_id": 7, "ativo_id": 42, "ocorrido_em": quando.isoformat(), "fonte": fonte,
             "bruto": json.dumps(linha, ensure_ascii=False)}
 
 
@@ -240,6 +242,15 @@ def test_regra_27_administrador_criado(cliente_api, chave, correlacionar, mongo_
     assert alerta["severidade"] == "MEDIA" and alerta["status"] == "PROMOVIDO"
     assert alerta["resumo"]["usuarios"] == ["Dono Exemplo", "Gerente Exemplo"]
     assert _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.11"}) == []
+    # Apelido antigo continua disparando a mesma regra.
+    _enviar(cliente_api, chave, [
+        _agro(agora, formato="agrogestor-campo", evento="conta_criada", usuario_id=9,
+              usuario="Gerente Legado", papel="administrador", por_id=1, por="Dono Exemplo",
+              ip="203.0.113.16"),
+    ])
+    correlacionar()
+    [legado] = _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.16"})
+    assert legado["severidade"] == "MEDIA" and legado["status"] == "PROMOVIDO"
 
 
 def test_regra_28_administrador_desativado(cliente_api, chave, correlacionar, mongo_root):
