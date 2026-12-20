@@ -200,6 +200,81 @@ def test_agrogestor_conta():
     assert _agro({"evento": "usuario_bloqueado", "usuario": "Zé"})["activity_id"] == 9
 
 
+def test_agrogestor_conta_desativada():
+    corpo = _agro({
+        "quando": "2026-12-20T13:07:00.000Z",
+        "origem": "agrogestor-campo",
+        "evento": "conta_desativada",
+        "usuario_id": 4,
+        "usuario": "Trabalhador Exemplo",
+        "papel": "trabalhador",
+        "por_id": 1,
+        "por": "Dono Exemplo",
+        "ip": "203.0.113.10",
+    })
+    assert (corpo["class_uid"], corpo["activity_id"], corpo["status_id"]) == (3001, 5, 1)
+    assert corpo["user"] == {"name": "Trabalhador Exemplo", "uid": "4"}
+    assert corpo["actor"]["user"] == {"name": "Dono Exemplo", "uid": "1"}
+    assert corpo["unmapped"]["evento"] == "conta_desativada"
+    assert corpo["unmapped"]["papel"] == "trabalhador"
+    assert corpo["src_endpoint"] == {"ip": "203.0.113.10"}
+
+
+def test_agrogestor_conta_reativada():
+    corpo = _agro({
+        "quando": "2026-12-20T13:08:00.000Z",
+        "origem": "agrogestor-campo",
+        "evento": "conta_reativada",
+        "usuario_id": 4,
+        "usuario": "Trabalhador Exemplo",
+        "papel": "trabalhador",
+        "por_id": 1,
+        "ip": "203.0.113.10",
+    })
+    assert (corpo["class_uid"], corpo["activity_id"], corpo["status_id"]) == (3001, 2, 1)
+    assert corpo["user"] == {"name": "Trabalhador Exemplo", "uid": "4"}
+    assert corpo["actor"]["user"] == {"name": None, "uid": "1"}
+    assert corpo["unmapped"]["evento"] == "conta_reativada"
+    assert corpo["unmapped"]["papel"] == "trabalhador"
+
+
+def test_agrogestor_senha_confirmada():
+    corpo = _agro({
+        "quando": "2026-12-20T13:06:00.000Z",
+        "origem": "agrogestor-campo",
+        "evento": "senha_confirmada",
+        "motivo": "novo_administrador",
+        "usuario_id": 1,
+        "usuario": "Dono Exemplo",
+        "papel": "administrador",
+        "ip": "203.0.113.10",
+    })
+    assert (corpo["class_uid"], corpo["activity_id"], corpo["status_id"]) == (3002, 1, 1)
+    assert corpo["user"] == {"name": "Dono Exemplo", "uid": "1"}
+    assert corpo["unmapped"]["evento"] == "senha_confirmada"
+    assert corpo["unmapped"]["motivo"] == "novo_administrador"
+    assert corpo["unmapped"]["papel"] == "administrador"
+
+
+def test_agrogestor_senha_confirmada_abrir_folha():
+    corpo = _agro({
+        "quando": "2026-12-20T13:05:00.000Z",
+        "origem": "agrogestor-campo",
+        "evento": "senha_confirmada",
+        "motivo": "abrir_folha",
+        "usuario_id": 1,
+        "usuario": "Dono Exemplo",
+        "papel": "administrador",
+        "ip": "203.0.113.10",
+    })
+    assert (corpo["class_uid"], corpo["activity_id"], corpo["status_id"]) == (3002, 1, 1)
+    assert corpo["user"] == {"name": "Dono Exemplo", "uid": "1"}
+    assert corpo["src_endpoint"] == {"ip": "203.0.113.10"}
+    assert corpo["unmapped"]["evento"] == "senha_confirmada"
+    assert corpo["unmapped"]["motivo"] == "abrir_folha"
+    assert corpo["unmapped"]["papel"] == "administrador"
+
+
 def test_agrogestor_entrada_estranha():
     assert _agro("não é json") is None
     assert _agro("[1, 2]") is None

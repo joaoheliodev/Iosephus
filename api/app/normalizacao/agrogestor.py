@@ -7,16 +7,33 @@ chuta PIN só aparece neste log. Os campos são os que o AgroGestor grava (lib/l
    "motivo": "pin_errado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador", "ip": "189.1.2.3"}
   {"quando": "...", "evento": "pin_trocado", "usuario_id": 7, "usuario": "Maria", "papel": "trabalhador",
    "por_id": 1, "por": "joao", "ip": "10.0.0.5"}
+  {"quando": "2026-12-20T13:05:00.000Z", "origem": "agrogestor-campo", "evento": "senha_confirmada",
+   "motivo": "abrir_folha", "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador",
+   "ip": "203.0.113.10"}
+  {"quando": "2026-12-20T13:07:00.000Z", "origem": "agrogestor-campo", "evento": "conta_desativada",
+   "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador", "por_id": 1,
+   "por": "Dono Exemplo", "ip": "203.0.113.10"}
 
-Nunca vem PIN nem senha. Evento desconhecido entra só com o bruto.
+Também reconhece `conta_reativada` (mesmos campos de `conta_desativada`).
+Nunca vem PIN, senha nem salário. Evento desconhecido entra só com o bruto.
 """
 import ipaddress
 import json
 from datetime import datetime, timezone
 
 VERSAO = 1
-LOGIN = {"login_ok": 1, "login_falhou": 2}                       # Authentication 3002: status_id
-CONTA = {"conta_criada": 1, "pin_trocado": 3, "usuario_bloqueado": 9}  # Account Change 3001: activity_id
+LOGIN = {                                                          # Authentication 3002: status_id
+    "login_ok": 1,
+    "login_falhou": 2,
+    "senha_confirmada": 1,
+}
+CONTA = {                                                          # Account Change 3001: activity_id
+    "conta_criada": 1,
+    "conta_reativada": 2,
+    "pin_trocado": 3,
+    "conta_desativada": 5,
+    "usuario_bloqueado": 9,
+}
 TEXTO_MAX = 120
 
 
@@ -57,7 +74,7 @@ def normalizar(evento: dict) -> dict | None:
         return base | {"class_uid": 3002, "activity_id": 1, "status_id": LOGIN[tipo], "user": alvo}
     if tipo in CONTA:
         corpo = base | {"class_uid": 3001, "activity_id": CONTA[tipo], "status_id": 1, "user": alvo}
-        if d.get("por") is not None:
+        if d.get("por") is not None or d.get("por_id") is not None:
             corpo["actor"] = {"user": {"name": _texto(d.get("por")), "uid": _texto(d.get("por_id"))}}
         return corpo
     return None
