@@ -201,6 +201,7 @@ def test_mysql_copia_de_tabela():
     assert comando("CREATE TABLE `select` (a INT DEFAULT 'select')") == "CREATE TABLE"
     assert comando("CREATE TEMPORARY TABLE t (a INT)") == "CREATE TEMPORARY TABLE"
     assert comando("CREATE TEMPORARY TABLE t AS SELECT 1") == "CREATE TABLE AS SELECT"
+    assert comando("CREATE TABLE t (a INT); SELECT 1") == "CREATE TABLE"
 
 
 def test_mysql_comentario_ou_espacos_longos_antes_do_verbo():
@@ -222,6 +223,9 @@ def test_mysql_troca_de_senha():
     corpo = _my("20261219 21:40:03,ip-10-0-1-5,admin,10.0.1.25,31,8,QUERY,agrogestor,"
                 "'ALTER USER \\'app\\'@\\'%\\' IDENTIFIED BY *****',0")
     assert (corpo["class_uid"], corpo["activity_id"]) == (3001, 3)
+    bloqueio = _my("20261219 21:40:04,ip-10-0-1-5,admin,10.0.1.25,31,9,QUERY,agrogestor,"
+                   "'ALTER USER \\'a\\'@\\'%\\' /* IDENTIFIED */ ACCOUNT LOCK',0")
+    assert (bloqueio["class_uid"], bloqueio["activity_id"]) == (3001, 99)
 
 
 def test_mysql_linha_quebrada_ou_de_outro_formato():

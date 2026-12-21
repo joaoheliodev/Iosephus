@@ -112,13 +112,14 @@ def comando(consulta: str) -> str:
     if verbo == "TRUNCATE":                               # TABLE é opcional no MySQL
         return "TRUNCATE TABLE"
     if verbo in ("CREATE", "DROP", "ALTER", "RENAME"):
+        primeiro_comando = limpa.split(";", 1)[0]
         for p in palavras[1:]:
             if p == "TEMPORARY":                          # tabela temporária some sozinha no fim da sessão
-                if verbo == "CREATE" and COPIA.search(limpa):
+                if verbo == "CREATE" and COPIA.search(primeiro_comando):
                     return "CREATE TABLE AS SELECT"       # copia os dados de outra tabela (staging)
                 return f"{verbo} TEMPORARY TABLE"
             if p in OBJETOS:
-                if verbo == "CREATE" and p == "TABLE" and COPIA.search(limpa):
+                if verbo == "CREATE" and p == "TABLE" and COPIA.search(primeiro_comando):
                     return "CREATE TABLE AS SELECT"         # copia os dados de outra tabela
                 return f"{verbo} {'DATABASE' if p == 'SCHEMA' else p}"
         return verbo
@@ -164,8 +165,10 @@ def normalizar(evento: dict) -> dict | None:
         return None
     cmd = comando(objeto)
     class_uid, atividade = COMANDOS.get(cmd, (6005, 99))
-    if cmd == "ALTER USER" and "IDENTIFIED" in objeto.upper():
-        atividade = 3                                      # troca de senha
+    if cmd == "ALTER USER":
+        limpa = _limpar(objeto)
+        if re.search(r"\bIDENTIFIED\b", limpa, re.I):
+            atividade = 3                                  # troca de senha
     corpo = base | {"class_uid": class_uid, "activity_id": atividade, "status_id": status,
                     "actor": {"user": {"name": usuario}}, "query_info": {"query_string": objeto}}
     corpo["unmapped"] = base["unmapped"] | {"comando": cmd}
