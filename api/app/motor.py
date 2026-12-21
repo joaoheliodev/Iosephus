@@ -211,7 +211,10 @@ def _avaliar_sucesso(c: ForcaBrutaComSucesso, sucesso: dict, janela: timedelta) 
         resumo={"ip_origem": ip, "usuarios_alvo": usuarios, "falhas": falhas,
                 "falhas_truncado": falhas >= TETO_CONTAGEM, "sucessos": 1,
                 "primeiro_evento": ultimas[0]["ocorrido_em"], "ultimo_evento": sucesso["ocorrido_em"],
-                "janela_min": c.janela_min})
+                "janela_min": c.janela_min,
+                "descricao": (f'{falhas}{"+" if falhas >= TETO_CONTAGEM else ""} falhas e depois 1 login certo '
+                              f'de {ip} em até {c.janela_min} min'
+                              f'{" (" + ", ".join(usuarios[:5]) + ")" if usuarios else ""}')})
 
 
 def _ip_do(evento: dict) -> str | None:
@@ -236,8 +239,11 @@ def _acao_do(evento: dict) -> str:
     """O que aconteceu, numa palavra para o histórico: o comando SQL, o evento do aplicativo..."""
     ocsf = evento.get("ocsf") or {}
     extra = ocsf.get("unmapped") or {}
-    return str(extra.get("comando") or extra.get("evento")
-               or f'classe OCSF {ocsf.get("class_uid")}/{ocsf.get("activity_id")}')[:80]
+    acao = (extra.get("comando") or extra.get("evento")
+            or f'classe OCSF {ocsf.get("class_uid")}/{ocsf.get("activity_id")}')
+    if extra.get("evento") and extra.get("motivo"):   # senha_confirmada (abrir_folha)
+        acao = f'{acao} ({extra["motivo"]})'
+    return str(acao)[:80]
 
 
 def _evento_unico(regra: Regra) -> Iterator[Achado]:
@@ -259,7 +265,8 @@ def _evento_unico(regra: Regra) -> Iterator[Achado]:
             acao = _acao_do(e)
             consulta = (ocsf.get("query_info") or {}).get("query_string")
             falhou = ocsf.get("status_id") == 2
-            descricao = (f'{acao}{" (recusado pelo banco)" if falhou else ""}'
+            recusado = " (recusado pelo banco)" if "comando" in (ocsf.get("unmapped") or {}) else " (recusado)"
+            descricao = (f'{acao}{recusado if falhou else ""}'
                          f'{f" (conta {conta})" if conta and conta != autor else ""}'
                          f'{f" por {autor}" if autor else ""} de {ip or "origem sem IP"}')
             yield Achado(

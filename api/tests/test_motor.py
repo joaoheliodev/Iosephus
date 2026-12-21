@@ -232,6 +232,7 @@ def test_forca_bruta_no_postgresql_cai_na_mesma_regra(cliente_api, chave, correl
     correlacionar()
     [alerta] = _alertas(mongo_root, ip)
     assert alerta["resumo"]["falhas"] == 25 and alerta["resumo"]["usuarios_alvo"] == ["postgres"]
+    assert alerta["resumo"]["descricao"] == f"25 falhas e depois 1 login certo de {ip} em até 10 min (postgres)"
 
 
 def test_falhas_no_mesmo_segundo_do_sucesso_contam(cliente_api, chave, correlacionar, mongo_root):

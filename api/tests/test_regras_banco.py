@@ -217,15 +217,17 @@ def test_regras_do_arquivo_existem_e_rodar_de_novo_nao_muda_nada(mysql_root):
 
     sql = (Path(__file__).resolve().parents[2] / "db" / "mysql" / "04_regras_banco_de_dados.sql").read_text("utf-8")
     with mysql_root.connect() as c:
-        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 20 AND 26")).all()
-    assert [r.id for r in antes] == [20, 21, 22, 23, 24, 25, 26]
+        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao "
+                               "WHERE id BETWEEN 20 AND 26 OR id = 31")).all()
+    assert [r.id for r in antes] == [20, 21, 22, 23, 24, 25, 26, 31]
     sem_comentarios = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
     with mysql_root.begin() as c:
         for comando in (p.strip() for p in sem_comentarios.split(";")):
             if comando:
                 c.exec_driver_sql(comando)
     with mysql_root.connect() as c:
-        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 20 AND 26")).all()
+        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao "
+                                "WHERE id BETWEEN 20 AND 26 OR id = 31")).all()
     assert depois == antes
 
 
@@ -283,8 +285,51 @@ def test_regra_29_folha_de_pagamento_aberta(cliente_api, chave, correlacionar, m
     correlacionar()
     [alerta] = _alertas(mongo_root, 29, **{"resumo.ip_origem": "203.0.113.14"})
     assert alerta["severidade"] == "BAIXA" and alerta["status"] == "PROMOVIDO"
+    assert alerta["resumo"]["descricao"] == "senha_confirmada (abrir_folha) por Dono Exemplo de 203.0.113.14"
     assert alerta["resumo"]["usuarios"] == ["Dono Exemplo"]
     assert _alertas(mongo_root, 29, **{"resumo.ip_origem": "203.0.113.15"}) == []
+
+
+def test_regra_30_conta_bloqueada_pega_ataque_espalhado(cliente_api, chave, correlacionar, mongo_root):
+    """Visto na simulação de 20/12/2026: 18 PINs errados no José vindos de 9 IPs (2 por IP) ficam abaixo da
+    regra 24, mas o SystemAgro bloqueia a conta, e o bloqueio vira alerta."""
+    agora = _agora() - timedelta(minutes=2)
+    eventos = [_agro(agora + timedelta(seconds=i), evento="login_falhou", motivo="pin_errado", usuario_id=3,
+                     usuario="José", papel="trabalhador", ip=f"198.51.100.{100 + i // 2}") for i in range(18)]
+    eventos.insert(5, _agro(agora + timedelta(seconds=4), evento="usuario_bloqueado", usuario_id=3, usuario="José",
+                            papel="trabalhador", ip="198.51.100.102"))
+    eventos.append(_agro(agora + timedelta(seconds=30), evento="login_falhou", motivo="bloqueado", usuario_id=3,
+                         usuario="José", papel="trabalhador", ip="198.51.100.110"))
+    _enviar(cliente_api, chave, eventos)
+    correlacionar()
+    ips = [f"198.51.100.{i}" for i in range(100, 111)]
+    assert mongo_root.alertas.count_documents({"regra.id": 24, "resumo.ip_origem": {"$in": ips}}) == 0
+    [alerta] = _alertas(mongo_root, 30, **{"resumo.ip_origem": "198.51.100.102"})
+    assert alerta["severidade"] == "MEDIA" and alerta["status"] == "PROMOVIDO"
+    assert alerta["resumo"]["descricao"] == "usuario_bloqueado por José de 198.51.100.102"
+    assert mongo_root.alertas.count_documents({"regra.id": 30, "resumo.ip_origem": "198.51.100.110"}) == 0
+
+
+def test_regra_31_estrutura_alterada_e_drop_disfarcado(cliente_api, chave, correlacionar, mongo_root):
+    """Os disfarces que passaram na simulação de 20/12/2026: comentário executável, coluna apagada, tabela
+    renomeada e cópia dos dados para uma tabela nova."""
+    agora = _agora() - timedelta(minutes=1)
+    _enviar(cliente_api, chave, [
+        _mysql(agora, "admin", "192.0.2.30", "QUERY", "/*!DROP TABLE folha_pagamento*/"),
+        _mysql(agora, "admin", "192.0.2.31", "QUERY", "ALTER TABLE aplicacao DROP COLUMN dose"),
+        _mysql(agora, "admin", "192.0.2.32", "QUERY", "RENAME TABLE aplicacao TO lixo"),
+        _mysql(agora, "admin", "192.0.2.33", "QUERY", "CREATE TABLE copia AS SELECT * FROM usuario_campo"),
+        _mysql(agora, "admin", "192.0.2.34", "QUERY", "CREATE TABLE nova (id INT)"),
+        _mysql(agora, "admin", "192.0.2.34", "QUERY", "CREATE TABLE nota (t VARCHAR(60) DEFAULT 'ALTER TABLE x')"),
+    ])
+    correlacionar()
+    [drop] = _alertas(mongo_root, 22, **{"resumo.ip_origem": "192.0.2.30"})
+    assert drop["severidade"] == "CRITICA" and drop["resumo"]["acao"] == "DROP TABLE"
+    acoes = {ip: [a["resumo"]["acao"] for a in _alertas(mongo_root, 31, **{"resumo.ip_origem": ip})]
+             for ip in ("192.0.2.31", "192.0.2.32", "192.0.2.33", "192.0.2.34")}
+    assert acoes == {"192.0.2.31": ["ALTER TABLE"], "192.0.2.32": ["RENAME TABLE"],
+                     "192.0.2.33": ["CREATE TABLE AS SELECT"], "192.0.2.34": []}
+    assert _alertas(mongo_root, 31, **{"resumo.ip_origem": "192.0.2.31"})[0]["severidade"] == "MEDIA"
 
 
 def test_regras_equipe_e_folha_existem_e_rodar_de_novo_nao_muda_nada(mysql_root):
@@ -292,15 +337,15 @@ def test_regras_equipe_e_folha_existem_e_rodar_de_novo_nao_muda_nada(mysql_root)
 
     sql = (Path(__file__).resolve().parents[2] / "db" / "mysql" / "05_regras_equipe_e_folha.sql").read_text("utf-8")
     with mysql_root.connect() as c:
-        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 27 AND 29")).all()
-    assert [r.id for r in antes] == [27, 28, 29]
+        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 27 AND 30")).all()
+    assert [r.id for r in antes] == [27, 28, 29, 30]
     sem_comentarios = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
     with mysql_root.begin() as c:
         for comando in (p.strip() for p in sem_comentarios.split(";")):
             if comando:
                 c.exec_driver_sql(comando)
     with mysql_root.connect() as c:
-        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 27 AND 29")).all()
+        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 27 AND 30")).all()
     assert depois == antes
 
 

@@ -93,8 +93,8 @@ Se o processo cair entre os passos, a **reconciliação** (a cada 5 min) termina
   - Processo próprio. Pode haver mais de um de pé: uma trava no MySQL (`GET_LOCK`) garante que **só um** roda os ciclos, e o reserva assume em até 30 s se o líder cair. `/api/saude` mostra o último ciclo.
   - Busca pelo **horário de chegada** (com um checkpoint e 2 min de sobreposição), mas mede a janela pelo **horário do evento**: log atrasado, fora de ordem ou reenviado continua sendo detectado.
   - **Regra 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 ou mais falhas de login seguidas de um login bem-sucedido, do mesmo IP contra o mesmo ativo, em 10 minutos. Como lê o corpo OCSF (classe Authentication 3002), a mesma regra pega **RDP no Windows** (eventos 4625/4624), **senha errada no PostgreSQL ou no MySQL** (`mysql-audit`) e **logins do celular do SystemAgro** (`systemagro-campo`, apelido `agrogestor-campo`).
-  - **Dois tipos declarativos** cobrem bancos de dados e o SystemAgro (`db/mysql/04_regras_banco_de_dados.sql`, regras 20–26, com a 26 desligada; e `db/mysql/05_regras_equipe_e_folha.sql`, regras 27–29):
-    - `evento_unico`: abre um alerta por evento que passa num `filtro` declarativo (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), como `GRANT`/`REVOKE`, mudança de conta, `DROP`/`TRUNCATE` ou conta/PIN alterado no SystemAgro. Eventos repetidos do mesmo IP contra o mesmo ativo caem no incidente já aberto.
+  - **Dois tipos declarativos** cobrem bancos de dados e o SystemAgro (`db/mysql/04_regras_banco_de_dados.sql`, regras 20–26 e 31, com a 26 desligada; e `db/mysql/05_regras_equipe_e_folha.sql`, regras 27–30):
+    - `evento_unico`: abre um alerta por evento que passa num `filtro` declarativo (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), como `GRANT`/`REVOKE`, mudança de conta, `DROP`/`TRUNCATE` (inclusive dentro de comentário executável `/*! */`), estrutura alterada ou copiada, conta/PIN alterado ou conta bloqueada no SystemAgro. Eventos repetidos do mesmo IP contra o mesmo ativo caem no incidente já aberto.
     - `limiar_por_ip`: conta `N` eventos do mesmo IP contra o mesmo ativo em `janela_min` minutos (por exemplo, senhas erradas sem acerto ou login vindo de fora da lista CIDR `ip_fora_de`).
   - Deduplicação atômica (chave única por ataque e janela); ataques seguidos contra o mesmo alvo entram **no incidente que já está aberto**. Uma regra com defeito é isolada e não para as outras.
   - Enriquece com `indicadores_ameaca` (IoCs): IP malicioso conhecido eleva a severidade para `CRITICA`.
@@ -415,7 +415,7 @@ Desligada, a instância custa só o disco e os backups. Com `-c email_alerta=...
 ```bash
 pip install -r api/requirements-dev.txt
 
-# Suíte da API (139 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
+# Suíte da API (144 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
 # GRANTs, roles, $jsonSchema e TTL da produção. Sobe os bancos, testa e apaga tudo no fim.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # argumentos vão para o pytest
@@ -431,7 +431,7 @@ Sem Docker, `cd api && python -m pytest` roda só os testes que não precisam de
 
 O que a suíte cobre, entre outras coisas:
 - **Custódia**: role sem `update` em evidência, evidência adulterada no MongoDB, histórico reescrito como root (corrente quebrada), gatilhos que barram voltar status ou mudar o cliente, `GRANT`s de cada conta (`1142`/`1143`).
-- **Motor**: evento atrasado, fora de ordem e reenviado; dois motores ao mesmo tempo; agrupamento no incidente aberto; SLA do provedor; regra com defeito isolada; força bruta no PostgreSQL; falhas no mesmo segundo do sucesso; `evento_unico`, `limiar_por_ip`, `ip_fora_de` e regras 20–29.
+- **Motor**: evento atrasado, fora de ordem e reenviado; dois motores ao mesmo tempo; agrupamento no incidente aberto; SLA do provedor; regra com defeito isolada; força bruta no PostgreSQL; falhas no mesmo segundo do sucesso; `evento_unico`, `limiar_por_ip`, `ip_fora_de` e regras 20–31.
 - **Autenticação**: login em dois passos, código repetido recusado, limite de códigos, Sair, troca de senha derrubando sessões, teto da renovação, tokens forjados, limitador valendo **entre 4 processos**, vetores de teste da RFC 6238.
 - **Ingestão**: chave revogada, vencida ou de outra organização, reenvio de lote, deduplicação por `id_origem` entre lotes, relógio fora da faixa, inteiro maior que 64 bits, parsers OCSF (`windows-security`, `postgresql`, `mysql-audit`, `systemagro-campo` / apelido `agrogestor-campo`).
 - **Coletor CloudWatch e CDK**: releitura com sobreposição, persistência do estado, tratamento de `422`/`429`, `ignorar_se_contem` e política IAM mínima `logs:FilterLogEvents` (`coletor_grupos_logs`).
@@ -466,7 +466,7 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── incidentes.py          # Fila, KPIs, detalhe com integridade, assumir, mudar status
 │   │   ├── cli.py                 # CLI de administração
 │   │   └── static/                # Dashboard SOC (HTML/CSS/JS puro, CSP restrita)
-│   └── tests/                     # 139 testes: conftest.py sobe as contas de cada processo
+│   └── tests/                     # 144 testes: conftest.py sobe as contas de cada processo
 ├── coletores/
 │   └── fontes.exemplo.json        # Exemplo de configuração das fontes do CloudWatch Logs
 ├── db/
@@ -474,8 +474,8 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── 01_schema.sql          # 18 tabelas InnoDB, gatilhos de custódia, versão do schema
 │   │   ├── 02_usuarios.sh         # Contas ios_api, ios_motor e ios_admin com GRANT mínimo
 │   │   ├── 03_seed_demo.sql       # Prefeitura de Vale Verde: orgs, SLAs, usuários, BlueKeep, Regra 15
-│   │   ├── 04_regras_banco_de_dados.sql # Regras 20–26 (banco de dados e SystemAgro)
-│   │   └── 05_regras_equipe_e_folha.sql # Regras 27–29 (equipe e folha do SystemAgro)
+│   │   ├── 04_regras_banco_de_dados.sql # Regras 20–26 e 31 (banco de dados e SystemAgro)
+│   │   └── 05_regras_equipe_e_folha.sql # Regras 27–30 (equipe, folha e contas do SystemAgro)
 │   └── mongo/
 │       └── 01_init.js             # Papéis por processo, $jsonSchema, índices, TTL, evidencias, IoC de demonstração
 ├── infra/
@@ -503,7 +503,7 @@ A Fase 1 do [plano de evolução](docs/auditoria-e-evolucao.md) (fundação: int
 
 **Fase 2, detecção de banco de dados nos dois planos** (em andamento):
 - [x] Leitor do MySQL (plugin de auditoria do MariaDB) e do log de segurança do SystemAgro.
-- [x] Regras de privilégio, conta, esquema e força bruta (`evento_unico`, `limiar_por_ip`, regras 20–29).
+- [x] Regras de privilégio, conta, esquema e força bruta (`evento_unico`, `limiar_por_ip`, regras 20–31).
 - [x] Logs do RDS (e EC2) pelo coletor do CloudWatch Logs.
 - [ ] Leitor do MongoDB.
 - [ ] CloudTrail pelo EventBridge.

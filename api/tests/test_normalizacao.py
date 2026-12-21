@@ -88,7 +88,7 @@ def test_mysql_amostra_real_do_mariadb_toda_reconhecida():
             assert corpo is None, linha
         else:
             assert corpo is not None, linha
-            assert corpo["metadata"]["parser"] == "mysql-audit@1"
+            assert corpo["metadata"]["parser"] == "mysql-audit@2"
 
 
 def test_mysql_login_pela_rede():
@@ -155,6 +155,51 @@ def test_mysql_comando_olha_o_objeto_e_nao_a_segunda_palavra():
     assert comando("SET PASSWORD FOR 'app'@'%' = PASSWORD('x')") == "SET PASSWORD"
     assert comando("delete from aplicacao where id = 1") == "DELETE"
     assert comando("") == ""
+
+
+AMOSTRA_ATAQUES = Path(__file__).parent / "amostras" / "mariadb-ataques-disfarcados.log"
+
+
+def test_mysql_ataques_disfarcados_de_verdade():
+    """Linhas de um MariaDB 11.4 com server_audit, gravadas na simulação de ataques de 20/12/2026: comentário
+    executável, quebra de linha, crases, texto com DROP dentro, coluna apagada, tabela renomeada e cópia."""
+    corpos = [_my(l) for l in AMOSTRA_ATAQUES.read_text(encoding="utf-8").splitlines()]
+    consultas = [(c["unmapped"]["comando"], (c.get("table") or {}).get("name"))
+                 for c in corpos if c and c["class_uid"] == 6005]
+    assert consultas == [
+        ("DROP TABLE", "lab_alvo_3"),          # /*!DROP TABLE lab_alvo_3*/: o banco roda o de dentro
+        ("DROP TABLE", "lab_alvo_4"), ("DROP TABLE", "lab_alvo_5"),
+        ("CREATE PROCEDURE", None), ("DROP TABLE", "lab_alvo_6"),
+        ("ALTER TABLE", "lab_alvo_8"), ("RENAME TABLE", "lab_alvo_8"),
+        ("DROP TABLE", "lab_alvo_9"), ("DROP TABLE", "systemagro.lab_alvo_10"),
+        ("CREATE TABLE", "lab_nota"),          # o DROP TABLE está dentro de um texto: não conta
+        ("CREATE TABLE AS SELECT", "lab_copia"),
+    ]
+
+
+def test_mysql_comentario_executavel_e_aspas_em_comentario():
+    from app.normalizacao.mysql_audit import comando
+    assert comando("/*!DROP TABLE x*/") == "DROP TABLE"
+    assert comando("/*!50000 DROP */ TABLE x") == "DROP TABLE"
+    assert comando("/*M!100100 drop table y */") == "DROP TABLE"
+    assert comando("/*+ dica do otimizador */ SELECT 1") == "SELECT"
+    # Aspa dentro de comentário não abre texto (antes ela engolia o comando até a próxima aspa)
+    assert comando("/* it's */ DROP TABLE x /* ' */") == "DROP TABLE"
+    # E comentário dentro de texto não é comentário
+    assert comando("SELECT '/*!DROP TABLE x*/'") == "SELECT"
+    assert comando("SELECT 1--1") == "SELECT" and comando("DROP -- c\n TABLE t") == "DROP TABLE"
+    corpo = _my("20261220 22:36:35,h,admin,10.0.0.9,51,155,QUERY,db,'/*!50000 TRUNCATE `folha` */',0")
+    assert (corpo["unmapped"]["comando"], corpo["activity_id"], corpo["table"]["name"]) == ("TRUNCATE TABLE", 7, "folha")
+
+
+def test_mysql_copia_de_tabela():
+    from app.normalizacao.mysql_audit import comando
+    assert comando("CREATE TABLE c AS SELECT * FROM usuario_campo") == "CREATE TABLE AS SELECT"
+    assert comando("create table c (a int) select 1") == "CREATE TABLE AS SELECT"     # o AS é opcional
+    assert comando("CREATE TABLE IF NOT EXISTS c (SELECT * FROM u)") == "CREATE TABLE AS SELECT"
+    assert comando("CREATE TABLE c LIKE u") == "CREATE TABLE"                          # só a estrutura
+    assert comando("CREATE TABLE `select` (a INT DEFAULT 'select')") == "CREATE TABLE"
+    assert comando("CREATE TEMPORARY TABLE t AS SELECT 1") == "CREATE TEMPORARY TABLE"
 
 
 def test_mysql_troca_de_senha():

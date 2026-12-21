@@ -1,4 +1,4 @@
--- Regras de equipe e folha do SystemAgro (log de segurança logs/seguranca.log, formato systemagro-campo ou apelido agrogestor-campo).
+-- Regras de equipe, folha e contas bloqueadas do SystemAgro (log de segurança logs/seguranca.log, formato systemagro-campo ou apelido agrogestor-campo).
 -- Roda sozinho na primeira subida (docker-entrypoint-initdb.d). Num Iosephus que já está no ar, rode à mão,
 -- quantas vezes quiser (uma regra que já existe NÃO muda, nem os textos nem o filtro):
 --   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
@@ -42,6 +42,13 @@ SELECT r.id, r.nome, r.tecnica, r.severidade, r.condicao, r.ativa, @autor
              "filtro": {"classe_ocsf": 3002, "atividades": [1], "status": 1, "formatos": ["systemagro-campo", "agrogestor-campo"],
                         "campos": {"unmapped.evento": ["senha_confirmada"],
                                    "unmapped.motivo": ["abrir_folha"]}}}'
+    UNION ALL
+    -- Conta bloqueada por PIN ou senha errada (usuario_bloqueado). Pega o que a regra 24 não vê: o ataque
+    -- espalhado por vários IPs (poucos erros em cada um) e o lento, que espera o bloqueio passar e tenta de
+    -- novo até a conta travar de vez. Um bloqueio de vez em quando é alguém que esqueceu o PIN.
+    SELECT 30, 'Conta do SystemAgro bloqueada por PIN ou senha errada', 'T1110', 'MEDIA', TRUE,
+           '{"tipo": "evento_unico",
+             "filtro": {"classe_ocsf": 3001, "atividades": [9], "formatos": ["systemagro-campo", "agrogestor-campo"]}}'
   ) AS r
  WHERE @autor IS NOT NULL
 ON DUPLICATE KEY UPDATE id = regras_deteccao.id;   -- já existe: fica como está

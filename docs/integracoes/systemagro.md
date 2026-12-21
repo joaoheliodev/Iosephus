@@ -193,7 +193,7 @@ docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroo
 
 A última linha da saída deve mostrar `regras de banco de dados conferidas`.
 
-Em seguida, aplique também as regras de equipe e folha (27 a 29):
+Em seguida, aplique também as regras de equipe, folha e contas bloqueadas (27 a 30):
 
 ```bash
 cd /opt/iosephus/app
@@ -203,7 +203,18 @@ docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroo
 
 A última linha da saída deve mostrar `regras de equipe e folha conferidas`.
 
-## 8. Eventos do `systemagro-campo` e regras (20 a 29)
+Os dois arquivos só **criam** as regras que faltam (a 30 e a 31 entram assim, mesmo num banco que já tinha as outras); uma regra que já existe fica como está. Se você rodou o `04_regras_banco_de_dados.sql` antes de 21/12/2026, as regras 24 e 25 ficaram só com o formato antigo `agrogestor-campo` e não veem um coletor configurado com `systemagro-campo`. Conserte uma vez (pode rodar de novo, não muda nada na segunda):
+
+```sql
+UPDATE regras_deteccao
+   SET condicao = JSON_SET(condicao, '$.filtro.formatos', JSON_ARRAY('systemagro-campo', 'agrogestor-campo')),
+       nome = REPLACE(nome, 'AgroGestor', 'SystemAgro'),
+       versao = versao + 1
+ WHERE id IN (24, 25)
+   AND NOT JSON_CONTAINS(JSON_EXTRACT(condicao, '$.filtro.formatos'), '"systemagro-campo"');
+```
+
+## 8. Eventos do `systemagro-campo` e regras (20 a 31)
 
 ### Eventos reconhecidos (`logs/seguranca.log`)
 
@@ -222,9 +233,9 @@ Cada linha JSON (sem PIN, senha nem salário) é normalizada pelo leitor `api/ap
 
 Eventos desconhecidos entram apenas com o log bruto, sem derrubar o lote.
 
-### Regras (20 a 29)
+### Regras (20 a 31)
 
-Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `systemagro-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala as regras **20 a 26** e o arquivo `db/mysql/05_regras_equipe_e_folha.sql` instala as regras **27 a 29**:
+Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `systemagro-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala as regras **20 a 26** e **31**, e o arquivo `db/mysql/05_regras_equipe_e_folha.sql` instala as regras **27 a 30**:
 
 | ID | Nome | O que dispara | Tipo | Severidade | MITRE | Estado inicial |
 |---|---|---|---|---|---|---|
@@ -238,6 +249,10 @@ Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre
 | 27 | Administrador criado no SystemAgro | `conta_criada` (`3001`, atividade `1`) com `unmapped.papel = administrador` em `systemagro-campo` | `evento_unico` | `MEDIA` | `T1136` | Ativa |
 | 28 | Administrador desativado no SystemAgro | `conta_desativada` (`3001`, atividade `5`) com `unmapped.papel = administrador` em `systemagro-campo` | `evento_unico` | `MEDIA` | `T1098` | Ativa |
 | 29 | Folha de pagamento aberta no SystemAgro | `senha_confirmada` (`3002`, atividade `1`, `status: 1`) com `unmapped.motivo = abrir_folha` em `systemagro-campo` | `evento_unico` | `BAIXA` | `T1213` | Ativa |
+| 30 | Conta do SystemAgro bloqueada por PIN ou senha errada | `usuario_bloqueado` (`3001`, atividade `9`) em `systemagro-campo`. Pega o ataque espalhado por vários IPs e o lento, que a 24 não vê | `evento_unico` | `MEDIA` | `T1110` | Ativa |
+| 31 | Estrutura do banco de dados alterada | `ALTER TABLE`, `RENAME TABLE` ou `CREATE TABLE AS SELECT` (cópia dos dados) em `mysql-audit`/`postgresql` (classe `6005`, campo `unmapped.comando`). Uma atualização do SystemAgro também dispara | `evento_unico` | `MEDIA` | `T1565.001` | Ativa |
+
+O leitor do `mysql-audit` lê a consulta como o banco lê: o que está num comentário executável (`/*!50000 DROP TABLE x */`, `/*M!100100 ... */`) conta, porque o banco roda; o que está num comentário comum ou num texto entre aspas não conta (`CREATE TABLE nota (t VARCHAR(60) DEFAULT 'DROP TABLE area')` não é um `DROP`).
 
 ### Como ligar a regra 26
 
@@ -289,14 +304,13 @@ UPDATE regras_deteccao
 | `AccessDeniedException` ao chamar `FilterLogEvents` | Falta a permissão `-c coletor_grupos_logs=...` no `cdk deploy` (passo 6), o ARN não tem `:*` no fim, ou o RDS está em outra conta da AWS. |
 | Coletor ficou parado ou a API caiu | Não há perda imediata: o ponto de leitura fica salvo no volume Docker `coletor-estado` (`/estado/cloudwatch.json`) e só avança depois que a API confirma o lote (`201`). Ao voltar, o coletor retoma de onde parou com sobreposição de 15 min, sem duplicar eventos (graças ao `id_origem`). |
 
-## Para o Claude conferir
+## Limites conhecidos
 
-0. **Formato nas regras 24, 25, 27, 28 e 29**: como o motor filtra `fonte.formato` com `$in`, os arquivos SQL passaram a usar `"formatos": ["systemagro-campo", "agrogestor-campo"]` para que tanto coletores novos (`systemagro-campo`) quanto coletores antigos (`agrogestor-campo`) disparem as mesmas regras. Os cabeçalhos dos dois SQLs também avisam que eles **não** atualizam regras já gravadas num banco existente (`ON DUPLICATE KEY UPDATE id = regras_deteccao.id`).
+Conferidos na revisão de 21/12/2026 e na simulação de ataques ao SystemAgro (20/12/2026). Nada disso impede a ligação; são os pontos em que o Iosephus ainda não enxerga:
 
-1. **Regra 28 — troca de senha de administrador por outra pessoa (`por != usuario`)**: `FiltroEventos.campos` em `api/app/motor.py` aceita apenas igualdade com lista de constantes (`$in`), sem comparar dois campos do mesmo documento. Por isso, a regra 28 cobre apenas `conta_desativada` com `papel = administrador`. Alternativas para cobrir também a troca por terceiros: o SystemAgro gravar um `motivo` explícito em `pin_trocado` (ex.: `por_terceiro`) ou adicionar uma opção declarativa no `motor.py`.
-2. **Regra 29 — versão desligada fora do horário comercial (22h–6h de Brasília)**: `EventoUnico` e `FiltroEventos` usam `extra="forbid"` e não suportam faixa horária nem fuso horário. Nenhum campo foi inventado no motor; a regra 29 ficou ativa como trilha simples em severidade `BAIXA` (a menor aceita pelo schema).
-3. **Sobreposição entre regra 25 e regra 27**: como a regra 25 (`BAIXA`) dispara em qualquer `conta_criada` de `systemagro-campo` e não foi alterada, criar um administrador dispara **tanto** a 25 (`BAIXA`) quanto a 27 (`MEDIA`). Vale decidir se a 25 deve continuar assim ou filtrar apenas `papel = trabalhador` numa revisão futura.
-4. **Observações no SystemAgro (`main` `cf1265b`) e no motor**:
-   - O docstring de `lib/logs/registro_seguranca.dart` no SystemAgro ainda lista só os 5 eventos antigos (não menciona `senha_confirmada`, `conta_desativada` nem `conta_reativada`).
-   - A importação CSV da folha e `encerrarSessoes` isolado não emitem evento em `seguranca.log` (caso deseje trilha de importação em massa da folha ou derrubada manual de sessões).
-   - Em `_evento_unico` (`api/app/motor.py`), o campo `descricao` não exibe `unmapped.motivo`, então o alerta da regra 29 diz `senha_confirmada por Dono Exemplo de 203.0.113.10` sem repetir `abrir_folha` na frase (o motivo continua preservado na evidência OCSF).
+1. **Login com a senha certa roubada**: o motor não tem regra de "primeiro login deste IP" nem de horário. O que o atacante faz depois de entrar aparece (regras 25, 27, 28 e 29), o login em si não.
+2. **Troca da senha de um administrador por outra pessoa**: `FiltroEventos.campos` só compara um campo com uma lista de valores (`$in`), não `por` com `usuario`. Hoje a troca entra na regra 25 (`BAIXA`), junto com as trocas de PIN de trabalhador.
+3. **Folha aberta de madrugada**: o motor não tem faixa de horário. A regra 29 fica como trilha em `BAIXA` (a menor severidade aceita) para toda abertura.
+4. **Regras 25 e 27 juntas**: criar um administrador dispara as duas (a 25 em `BAIXA`, a 27 em `MEDIA`). Ficou assim de propósito: a 25 é a trilha de toda conta criada.
+5. **Site e API**: o Iosephus não recebe o log do Caddy, então tentativas de invasão pelo site que o SystemAgro recusa (rotas de administrador, cookie forjado, pedidos de outro site, varredura de caminhos) não aparecem. Só os logins aparecem, pelo `logs/seguranca.log`.
+6. **No SystemAgro**: a importação da folha por CSV e o encerramento de sessões avulso não gravam evento no `logs/seguranca.log`.

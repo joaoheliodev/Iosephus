@@ -59,6 +59,16 @@ SELECT r.id, r.nome, r.tecnica, r.severidade, r.condicao, r.ativa, @autor
     SELECT 26, 'Login no banco de dados vindo de um IP fora da lista', 'T1078', 'ALTA', FALSE,
            '{"tipo": "limiar_por_ip", "limiar": 1, "janela_min": 60, "ip_fora_de": ["127.0.0.1/32"],
              "filtro": {"classe_ocsf": 3002, "status": 1, "formatos": ["mysql-audit", "postgresql"]}}'
+    UNION ALL
+    -- Estrutura mexida sem apagar tabela: coluna apagada (ALTER TABLE ... DROP COLUMN), tabela renomeada para
+    -- sumir com ela, ou cópia dos dados para uma tabela nova (CREATE TABLE ... AS SELECT, o passo antes de
+    -- levar os dados embora). Uma atualização do SystemAgro também dispara: feche o incidente dizendo isso.
+    -- No PostgreSQL o pgaudit chama a cópia de CREATE TABLE AS ou SELECT INTO.
+    SELECT 31, 'Estrutura do banco de dados alterada', 'T1565.001', 'MEDIA', TRUE,
+           '{"tipo": "evento_unico",
+             "filtro": {"classe_ocsf": 6005, "formatos": ["mysql-audit", "postgresql"],
+                        "campos": {"unmapped.comando": ["ALTER TABLE", "RENAME TABLE", "CREATE TABLE AS SELECT",
+                                                        "CREATE TABLE AS", "SELECT INTO"]}}}'
   ) AS r
  WHERE @autor IS NOT NULL
 ON DUPLICATE KEY UPDATE id = regras_deteccao.id;   -- já existe: fica como está
