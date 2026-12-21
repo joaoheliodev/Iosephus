@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Iterator, Literal, Union
 
 from bson import ObjectId
-from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, TypeAdapter, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, StrictBool, TypeAdapter, ValidationError, field_validator
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -68,7 +68,7 @@ class FiltroEventos(BaseModel):
     atividades: list[int] | None = Field(default=None, min_length=1, max_length=50)  # ocsf.activity_id
     status: Literal[1, 2] | None = None                            # ocsf.status_id: 1 sucesso, 2 falha
     formatos: list[str] | None = Field(default=None, min_length=1, max_length=20)    # fonte.formato
-    campos: dict[str, list[str | int]] = Field(default_factory=dict, max_length=10)  # outros, no corpo OCSF
+    campos: dict[str, list[StrictBool | str | int]] = Field(default_factory=dict, max_length=10)  # outros, no corpo OCSF
 
     @field_validator("campos")
     @classmethod

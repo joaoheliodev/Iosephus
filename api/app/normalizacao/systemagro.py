@@ -20,7 +20,18 @@ chuta PIN só aparece neste log. Os campos são os que o SystemAgro grava (lib/l
    "motivo": "celular_perdido", "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador",
    "por_id": 1, "por": "Dono Exemplo", "ip": "203.0.113.10"}
 
+  {"quando": "2026-12-21T13:00:00.000Z", "origem": "systemagro-campo", "evento": "login_ok",
+   "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador", "ip": "203.0.113.10",
+   "aparelho_conhecido": false}
+  {"quando": "2026-12-21T13:01:00.000Z", "origem": "systemagro-campo", "evento": "login_falhou",
+   "motivo": "formato_invalido", "usuario_id": 4, "usuario": "Trabalhador Exemplo",
+   "papel": "trabalhador", "ip": "198.51.100.50"}
+
 Também reconhece `conta_reativada` (mesmos campos de `conta_desativada`).
+`aparelho_conhecido` (bool) só entra em `unmapped` quando vier como booleano real (`true` ou `false`),
+evitando falso positivo em eventos antigos que não tinham esse campo.
+`formato_invalido` marca tentativa com usuário não numérico ou PIN de trabalhador com caracteres além
+de dígitos, sem nunca trazer o texto digitado.
 `folha_importada` traz apenas a contagem de linhas em `motivo` (`linhas:<N>`): nunca espere, leia ou exija
 valores/salários ou nomes da planilha.
 `sessoes_encerradas` usa `class_uid: 3001` (`activity_id: 99`), não `3002`, para não contar como login
@@ -81,9 +92,12 @@ def normalizar(evento: dict) -> dict | None:
     if not isinstance(d, dict):
         return None
     tipo = d.get("evento")
+    unmapped = {"evento": _texto(tipo), "motivo": _texto(d.get("motivo")), "papel": _texto(d.get("papel"))}
+    if isinstance(d.get("aparelho_conhecido"), bool):
+        unmapped["aparelho_conhecido"] = d["aparelho_conhecido"]
     base = {"time": _hora(d.get("quando"), evento.get("ocorrido_em")),
             "src_endpoint": {"ip": _ip(d.get("ip"))},
-            "unmapped": {"evento": _texto(tipo), "motivo": _texto(d.get("motivo")), "papel": _texto(d.get("papel"))}}
+            "unmapped": unmapped}
     alvo = {"name": _texto(d.get("usuario")), "uid": _texto(d.get("usuario_id"))}
     if tipo in LOGIN:
         return base | {"class_uid": 3002, "activity_id": 1, "status_id": LOGIN[tipo], "user": alvo}

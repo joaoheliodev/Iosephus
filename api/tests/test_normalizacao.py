@@ -435,6 +435,23 @@ def test_systemagro_entrada_estranha():
     assert len(corpo["unmapped"]["papel"]) == 120
 
 
+def test_systemagro_aparelho_conhecido_e_formato_invalido():
+    falso = _sys({"evento": "login_ok", "usuario_id": 1, "usuario": "Dono Exemplo",
+                  "papel": "administrador", "ip": "192.0.2.200", "aparelho_conhecido": False})
+    verdadeiro = _sys({"evento": "login_ok", "usuario_id": 1, "usuario": "Dono Exemplo",
+                       "papel": "administrador", "ip": "192.0.2.10", "aparelho_conhecido": True})
+    ausente = _sys({"evento": "login_ok", "usuario_id": 1, "usuario": "Dono Exemplo",
+                    "papel": "administrador", "ip": "192.0.2.10"})
+    invalido = _sys({"evento": "login_falhou", "motivo": "formato_invalido",
+                     "ip": "198.51.100.150"})
+
+    assert falso["unmapped"]["aparelho_conhecido"] is False
+    assert verdadeiro["unmapped"]["aparelho_conhecido"] is True
+    assert "aparelho_conhecido" not in ausente["unmapped"]
+    assert (invalido["class_uid"], invalido["activity_id"], invalido["status_id"]) == (3002, 1, 2)
+    assert invalido["unmapped"]["motivo"] == "formato_invalido"
+
+
 def test_todo_parser_tem_formato_aceito_na_ingestao():
     from typing import get_args
 
