@@ -86,6 +86,11 @@ def test_grant_vira_incidente_com_quem_fez_e_a_consulta(cliente_api, chave, corr
     inc, historico, evidencias = _incidente(mysql_root, alerta["incidente_id"])
     assert inc.titulo == "Privilégio ou conta alterada no banco de dados em SRV-ARQUIVOS"
     assert historico == [f"Promovido pelo motor: GRANT por app de {ip}"] and evidencias == 1
+    # Na tabela de evidências do painel, o IP, o comando e a conta vêm do corpo OCSF (o bruto não tem rede.*)
+    from app.incidentes import _evidencia
+    copia = mongo_root.evidencias.find_one({"evento_id": alerta["eventos_ids"][0]})
+    linha = _evidencia(str(copia["evento_id"]), copia["hash_evento"], copia["evento"])
+    assert (linha["ip_origem"], linha["evento"], linha["usuario_alvo"], linha["integridade"]) == (ip, "GRANT", "app", "INTEGRA")
 
 
 def test_drop_table_e_critico_e_delete_de_linha_nao(cliente_api, chave, correlacionar, mongo_root):
@@ -231,7 +236,7 @@ def test_regras_do_arquivo_existem_e_rodar_de_novo_nao_muda_nada(mysql_root):
     assert depois == antes
 
 
-def test_regra_27_administrador_criado(cliente_api, chave, correlacionar, mongo_root):
+def test_regra_27_administrador_criado_ou_reativado(cliente_api, chave, correlacionar, mongo_root):
     agora = _agora() - timedelta(minutes=1)
     _enviar(cliente_api, chave, [
         _agro(agora, evento="conta_criada", usuario_id=7, usuario="Gerente Exemplo", papel="administrador",
@@ -253,6 +258,17 @@ def test_regra_27_administrador_criado(cliente_api, chave, correlacionar, mongo_
     correlacionar()
     [legado] = _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.16"})
     assert legado["severidade"] == "MEDIA" and legado["status"] == "PROMOVIDO"
+    # Reativar um administrador antigo dá o mesmo poder que criar um (visto na simulação de 21/12/2026)
+    _enviar(cliente_api, chave, [
+        _agro(agora, evento="conta_reativada", usuario_id=5, usuario="Admin Antigo", papel="administrador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.17"),
+        _agro(agora, evento="conta_reativada", usuario_id=4, usuario="Trabalhador Exemplo", papel="trabalhador",
+              por_id=1, por="Dono Exemplo", ip="203.0.113.18"),
+    ])
+    correlacionar()
+    [reativado] = _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.17"})
+    assert reativado["resumo"]["descricao"] == "conta_reativada (conta Admin Antigo) por Dono Exemplo de 203.0.113.17"
+    assert _alertas(mongo_root, 27, **{"resumo.ip_origem": "203.0.113.18"}) == []
 
 
 def test_regra_28_administrador_desativado(cliente_api, chave, correlacionar, mongo_root):

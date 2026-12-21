@@ -54,6 +54,31 @@ def resumo(usuario: Usuario = Depends(exigir("incidente.ler"))):
     return {k: int(v) for k, v in r._mapping.items()}
 
 
+def _evidencia(evento_id: str, hash_sha256: str, d: dict | None) -> dict:
+    """Uma linha da tabela de evidências. Quem veio com os campos prontos (rede.ip_origem, dados.evento_id,
+    como o coletor do Windows manda) usa esses; o que só tem o bruto (banco de dados, SystemAgro) usa o
+    corpo OCSF que o leitor montou."""
+    if not d:
+        return {"evento_id": evento_id, "hash_sha256": hash_sha256, "integridade": integridade(hash_sha256, d),
+                "ocorrido_em": None, "fonte": None, "ip_origem": None, "evento": None, "usuario_alvo": None,
+                "bruto": None}
+    ocsf = d.get("ocsf") or {}
+    extra = ocsf.get("unmapped") or {}
+    dados = d.get("dados") or {}
+    return {
+        "evento_id": evento_id,
+        "hash_sha256": hash_sha256,
+        "integridade": integridade(hash_sha256, d),
+        "ocorrido_em": utc(d["ocorrido_em"]),
+        "fonte": d["fonte"],
+        "ip_origem": (d.get("rede") or {}).get("ip_origem") or (ocsf.get("src_endpoint") or {}).get("ip"),
+        "evento": dados.get("evento_id") or extra.get("comando") or extra.get("evento"),
+        "usuario_alvo": (dados.get("usuario_alvo") or (ocsf.get("user") or {}).get("name")
+                         or ((ocsf.get("actor") or {}).get("user") or {}).get("name")),
+        "bruto": d["bruto"][:2000],
+    }
+
+
 @router.get("/{incidente_id}")
 def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"))):
     with mysql().connect() as c:
@@ -98,20 +123,7 @@ def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"
     m = mongo()
     docs = {str(d["evento_id"]): d["evento"] for d in m.evidencias.find(
         {"evento_id": {"$in": [ObjectId(e.evento_id) for e in evidencias]}}, {"evento_id": 1, "evento": 1})}
-    linha_do_tempo = []
-    for e in evidencias:
-        d = docs.get(e.evento_id)
-        linha_do_tempo.append({
-            "evento_id": e.evento_id,
-            "hash_sha256": e.hash_sha256,
-            "integridade": integridade(e.hash_sha256, d),
-            "ocorrido_em": utc(d["ocorrido_em"]) if d else None,
-            "fonte": d["fonte"] if d else None,
-            "ip_origem": (d.get("rede") or {}).get("ip_origem") if d else None,
-            "evento": (d.get("dados") or {}).get("evento_id") if d else None,
-            "usuario_alvo": (d.get("dados") or {}).get("usuario_alvo") if d else None,
-            "bruto": d["bruto"][:2000] if d else None,
-        })
+    linha_do_tempo = [_evidencia(e.evento_id, e.hash_sha256, docs.get(e.evento_id)) for e in evidencias]
     linha_do_tempo.sort(key=lambda x: (x["ocorrido_em"] is None, x["ocorrido_em"] or 0))
 
     alerta = None

@@ -18,11 +18,12 @@ SET @autor = (SELECT u.id FROM usuarios u JOIN perfis p ON p.id = u.perfil_id
 INSERT INTO regras_deteccao (id, nome, tecnica_mitre, severidade, condicao, ativa, criada_por)
 SELECT r.id, r.nome, r.tecnica, r.severidade, r.condicao, r.ativa, @autor
   FROM (
-    -- Administrador criado pelo site ou terminal (conta_criada com papel = administrador).
-    SELECT 27 AS id, 'Administrador criado no SystemAgro' AS nome, 'T1136' AS tecnica,
+    -- Administrador criado pelo site ou terminal (conta_criada com papel = administrador) ou reativado
+    -- (conta_reativada): devolver o acesso a um administrador antigo dá o mesmo poder que criar um novo.
+    SELECT 27 AS id, 'Administrador criado ou reativado no SystemAgro' AS nome, 'T1136' AS tecnica,
            'MEDIA' AS severidade, TRUE AS ativa,
            '{"tipo": "evento_unico",
-             "filtro": {"classe_ocsf": 3001, "atividades": [1], "formatos": ["systemagro-campo", "agrogestor-campo"],
+             "filtro": {"classe_ocsf": 3001, "atividades": [1, 2], "formatos": ["systemagro-campo", "agrogestor-campo"],
                         "campos": {"unmapped.papel": ["administrador"]}}}' AS condicao
     UNION ALL
     -- Administrador desativado (conta_desativada com papel = administrador).
