@@ -93,7 +93,7 @@ Se o processo cair entre os passos, a **reconciliação** (a cada 5 min) termina
   - Processo próprio. Pode haver mais de um de pé: uma trava no MySQL (`GET_LOCK`) garante que **só um** roda os ciclos, e o reserva assume em até 30 s se o líder cair. `/api/saude` mostra o último ciclo.
   - Busca pelo **horário de chegada** (com um checkpoint e 2 min de sobreposição), mas mede a janela pelo **horário do evento**: log atrasado, fora de ordem ou reenviado continua sendo detectado.
   - **Regra 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 ou mais falhas de login seguidas de um login bem-sucedido, do mesmo IP contra o mesmo ativo, em 10 minutos. Como lê o corpo OCSF (classe Authentication 3002), a mesma regra pega **RDP no Windows** (eventos 4625/4624), **senha errada no PostgreSQL ou no MySQL** (`mysql-audit`) e **logins do celular do SystemAgro** (`systemagro-campo`, apelido `agrogestor-campo`).
-  - **Dois tipos declarativos** cobrem bancos de dados e o SystemAgro (`db/mysql/04_regras_banco_de_dados.sql`, regras 20–26 e 31, com a 26 desligada; e `db/mysql/05_regras_equipe_e_folha.sql`, regras 27–30):
+  - **Dois tipos declarativos** cobrem bancos de dados e o SystemAgro (`db/mysql/04_regras_banco_de_dados.sql`, regras 20–26 e 31, com a 26 desligada; `db/mysql/05_regras_equipe_e_folha.sql`, regras 27–30; e `db/mysql/06_regras_login.sql`, regras 32–33):
     - `evento_unico`: abre um alerta por evento que passa num `filtro` declarativo (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), como `GRANT`/`REVOKE`, mudança de conta, `DROP`/`TRUNCATE` (inclusive dentro de comentário executável `/*! */`), estrutura alterada ou copiada, conta/PIN alterado ou conta bloqueada no SystemAgro. Eventos repetidos do mesmo IP contra o mesmo ativo caem no incidente já aberto.
     - `limiar_por_ip`: conta `N` eventos do mesmo IP contra o mesmo ativo em `janela_min` minutos (por exemplo, senhas erradas sem acerto ou login vindo de fora da lista CIDR `ip_fora_de`).
   - Deduplicação atômica (chave única por ataque e janela); ataques seguidos contra o mesmo alvo entram **no incidente que já está aberto**. Uma regra com defeito é isolada e não para as outras.
@@ -415,7 +415,7 @@ Desligada, a instância custa só o disco e os backups. Com `-c email_alerta=...
 ```bash
 pip install -r api/requirements-dev.txt
 
-# Suíte da API (148 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
+# Suíte da API (150 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
 # GRANTs, roles, $jsonSchema e TTL da produção. Sobe os bancos, testa e apaga tudo no fim.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # argumentos vão para o pytest
@@ -466,7 +466,7 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── incidentes.py          # Fila, KPIs, detalhe com integridade, assumir, mudar status
 │   │   ├── cli.py                 # CLI de administração
 │   │   └── static/                # Dashboard SOC (HTML/CSS/JS puro, CSP restrita)
-│   └── tests/                     # 148 testes: conftest.py sobe as contas de cada processo
+│   └── tests/                     # 150 testes: conftest.py sobe as contas de cada processo
 ├── coletores/
 │   └── fontes.exemplo.json        # Exemplo de configuração das fontes do CloudWatch Logs
 ├── db/
@@ -475,7 +475,8 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── 02_usuarios.sh         # Contas ios_api, ios_motor e ios_admin com GRANT mínimo
 │   │   ├── 03_seed_demo.sql       # Prefeitura de Vale Verde: orgs, SLAs, usuários, BlueKeep, Regra 15
 │   │   ├── 04_regras_banco_de_dados.sql # Regras 20–26 e 31 (banco de dados e SystemAgro)
-│   │   └── 05_regras_equipe_e_folha.sql # Regras 27–30 (equipe, folha e contas do SystemAgro)
+│   │   ├── 05_regras_equipe_e_folha.sql # Regras 27–30 (equipe, folha e contas do SystemAgro)
+│   │   └── 06_regras_login.sql          # Regras 32–33 (aparelho desconhecido e injeção no login)
 │   └── mongo/
 │       └── 01_init.js             # Papéis por processo, $jsonSchema, índices, TTL, evidencias, IoC de demonstração
 ├── infra/

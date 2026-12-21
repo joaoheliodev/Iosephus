@@ -95,7 +95,7 @@ If the process dies between steps, **reconciliation** (every 5 min) finishes the
   - Runs as its own process. Several can run: a MySQL lock (`GET_LOCK`) ensures **only one** runs the cycles, and a standby takes over within 30 s if the leader dies. `/api/saude` shows the last cycle.
   - Fetches by **arrival time** (with a checkpoint and a 2-minute overlap) but measures the window by **event time**: late, out-of-order, or resent logs are still detected.
   - **Rule 15** (`forca_bruta_com_sucesso`, MITRE ATT&CK `T1110.001`): 20 or more failed logins followed by a successful one, from the same IP against the same asset, within 10 minutes. Because it reads the OCSF body (Authentication class 3002), the same rule catches **RDP on Windows** (events 4625/4624), **wrong passwords on PostgreSQL or MySQL** (`mysql-audit`), and **SystemAgro mobile logins** (`systemagro-campo`, alias `agrogestor-campo`).
-  - **Two declarative rule types** power database and SystemAgro detection (`db/mysql/04_regras_banco_de_dados.sql`, rules 20–26 and 31, with rule 26 disabled; and `db/mysql/05_regras_equipe_e_folha.sql`, rules 27–30):
+  - **Two declarative rule types** power database and SystemAgro detection (`db/mysql/04_regras_banco_de_dados.sql`, rules 20–26 and 31, with rule 26 disabled; `db/mysql/05_regras_equipe_e_folha.sql`, rules 27–30; and `db/mysql/06_regras_login.sql`, rules 32–33):
     - `evento_unico`: opens one alert per event matching a declarative `filtro` (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), such as `GRANT`/`REVOKE`, user changes, `DROP`/`TRUNCATE` (even inside a `/*! */` executable comment), schema changes or table copies, and SystemAgro account/PIN changes or account lockouts. Repeated events from the same IP against the same asset attach to the open incident.
     - `limiar_por_ip`: counts `N` matching events from the same IP against the same asset within `janela_min` minutes (for example, wrong passwords without a success, or a login from outside `ip_fora_de` CIDR allowlists).
   - Atomic deduplication (one unique key per attack and window); repeated attacks on the same target are grouped **into the incident that is already open**. A faulty rule is isolated and doesn't stop the others.
@@ -417,7 +417,7 @@ When stopped, the instance costs only the disk and the backups. With `-c email_a
 ```bash
 pip install -r api/requirements-dev.txt
 
-# API suite (148 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
+# API suite (150 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
 # roles, $jsonSchema, and TTL as production. Starts the databases, tests, and removes everything.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # arguments go to pytest
@@ -468,7 +468,7 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   │   ├── incidentes.py          # Queue, KPIs, details with integrity checks, claim, status changes
 │   │   ├── cli.py                 # Admin CLI
 │   │   └── static/                # SOC dashboard (plain HTML/CSS/JS, strict CSP)
-│   └── tests/                     # 148 tests: conftest.py provides each process's account
+│   └── tests/                     # 150 tests: conftest.py provides each process's account
 ├── coletores/
 │   └── fontes.exemplo.json        # Example CloudWatch Logs sources configuration
 ├── db/
@@ -477,7 +477,8 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   │   ├── 02_usuarios.sh         # ios_api, ios_motor, and ios_admin accounts with minimal GRANTs
 │   │   ├── 03_seed_demo.sql       # Vale Verde City Hall: orgs, SLAs, users, BlueKeep, Rule 15
 │   │   ├── 04_regras_banco_de_dados.sql # Rules 20–26 and 31 (database & SystemAgro)
-│   │   └── 05_regras_equipe_e_folha.sql # Rules 27–30 (SystemAgro team, payroll & lockouts)
+│   │   ├── 05_regras_equipe_e_folha.sql # Rules 27–30 (SystemAgro team, payroll & lockouts)
+│   │   └── 06_regras_login.sql          # Rules 32–33 (SystemAgro unknown admin device & injection)
 │   └── mongo/
 │       └── 01_init.js             # Per-process roles, $jsonSchema, indexes, TTL, evidencias, demo IoC
 ├── infra/

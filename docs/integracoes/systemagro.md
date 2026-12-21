@@ -193,15 +193,17 @@ docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroo
 
 A última linha da saída deve mostrar `regras de banco de dados conferidas`.
 
-Em seguida, aplique também as regras de equipe, folha e contas bloqueadas (27 a 30):
+Em seguida, aplique também as regras de equipe, folha e contas bloqueadas (27 a 30) e as regras de login (32 e 33):
 
 ```bash
 cd /opt/iosephus/app
 docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
   < db/mysql/05_regras_equipe_e_folha.sql
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
+  < db/mysql/06_regras_login.sql
 ```
 
-A última linha da saída deve mostrar `regras de equipe e folha conferidas`.
+As últimas linhas da saída devem mostrar `regras de equipe e folha conferidas` e `regras de login do SystemAgro conferidas`.
 
 Os dois arquivos só **criam** as regras que faltam (a 30 e a 31 entram assim, mesmo num banco que já tinha as outras); uma regra que já existe fica como está. Se você rodou o `04_regras_banco_de_dados.sql` antes de 21/12/2026, as regras 24 e 25 ficaram só com o formato antigo `agrogestor-campo` e não veem um coletor configurado com `systemagro-campo`. Conserte uma vez (pode rodar de novo, não muda nada na segunda):
 
@@ -214,7 +216,7 @@ UPDATE regras_deteccao
    AND NOT JSON_CONTAINS(JSON_EXTRACT(condicao, '$.filtro.formatos'), '"systemagro-campo"');
 ```
 
-## 8. Eventos do `systemagro-campo` e regras (20 a 31)
+## 8. Eventos do `systemagro-campo` e regras (20 a 33)
 
 ### Eventos reconhecidos (`logs/seguranca.log`)
 
@@ -222,8 +224,8 @@ Cada linha JSON (sem PIN, senha nem salário) é normalizada pelo leitor `api/ap
 
 | `evento` | Quando acontece | OCSF (`class_uid` / `activity_id` / `status_id`) | Campos relevantes |
 |---|---|---|---|
-| `login_ok` | Entrada bem-sucedida (celular ou painel) | `3002` / `1` / `1` | `usuario`, `usuario_id`, `papel`, `ip` |
-| `login_falhou` | Erro de PIN/senha (inclusive na reconfirmação) | `3002` / `1` / `2` | `motivo` (`pin_errado`, `usuario_inexistente`, `travado`, `bloqueado`, `limite_endereco`), `usuario`, `papel`, `ip` |
+| `login_ok` | Entrada bem-sucedida (celular ou painel) | `3002` / `1` / `1` | `usuario`, `usuario_id`, `papel`, `ip`, `aparelho_conhecido` (`true`/`false`, conforme o cookie `campo_aparelho`) |
+| `login_falhou` | Erro de PIN/senha (inclusive na reconfirmação) ou formato inválido | `3002` / `1` / `2` | `motivo` (`pin_errado`, `usuario_inexistente`, `travado`, `bloqueado`, `limite_endereco`, `formato_invalido`), `usuario`, `papel`, `ip` (nunca traz o texto digitado) |
 | `senha_confirmada` | Senha digitada de novo e aceita antes de ação sensível | `3002` / `1` / `1` | `motivo` (`abrir_folha`, `novo_administrador`, `trocar_senha_administrador`, `desativar_administrador`, `reativar_administrador`, `trocar_minha_senha`), `usuario`, `papel`, `ip` |
 | `conta_criada` | Novo trabalhador ou administrador criado (site ou terminal) | `3001` / `1` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
 | `conta_reativada` | Acesso de trabalhador ou administrador devolvido | `3001` / `2` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
@@ -235,9 +237,9 @@ Cada linha JSON (sem PIN, senha nem salário) é normalizada pelo leitor `api/ap
 
 Eventos desconhecidos entram apenas com o log bruto, sem derrubar o lote.
 
-### Regras (20 a 31)
+### Regras (20 a 33)
 
-Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `systemagro-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala as regras **20 a 26** e **31**, e o arquivo `db/mysql/05_regras_equipe_e_folha.sql` instala as regras **27 a 30**:
+Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `systemagro-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala as regras **20 a 26** e **31**, o arquivo `db/mysql/05_regras_equipe_e_folha.sql` instala as regras **27 a 30**, e o arquivo `db/mysql/06_regras_login.sql` instala as regras **32 e 33**:
 
 | ID | Nome | O que dispara | Tipo | Severidade | MITRE | Estado inicial |
 |---|---|---|---|---|---|---|
@@ -253,6 +255,8 @@ Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre
 | 29 | Folha de pagamento aberta no SystemAgro | `senha_confirmada` (`3002`, atividade `1`, `status: 1`) com `unmapped.motivo = abrir_folha` em `systemagro-campo` | `evento_unico` | `BAIXA` | `T1213` | Ativa |
 | 30 | Conta do SystemAgro bloqueada por PIN ou senha errada | `usuario_bloqueado` (`3001`, atividade `9`) em `systemagro-campo`. Pega o ataque espalhado por vários IPs e o lento, que a 24 não vê | `evento_unico` | `MEDIA` | `T1110` | Ativa |
 | 31 | Estrutura do banco de dados alterada | `ALTER TABLE`, `RENAME TABLE` ou `CREATE TABLE AS SELECT` (cópia dos dados) em `mysql-audit`/`postgresql` (classe `6005`, campo `unmapped.comando`). Uma atualização do SystemAgro também dispara | `evento_unico` | `MEDIA` | `T1565.001` | Ativa |
+| 32 | Administrador entrou no SystemAgro de aparelho desconhecido (confira se foi você) | `login_ok` (`3002`, atividade `1`, `status: 1`) com `unmapped.papel = administrador` e `unmapped.aparelho_conhecido = false` em `systemagro-campo`. Ajuda a detectar senha roubada mesmo sem falhas antes | `evento_unico` | `MEDIA` | `T1078` | Ativa |
+| 33 | Tentativa de injeção no login do SystemAgro | `login_falhou` (`3002`, atividade `1`, `status: 2`) com `unmapped.motivo = formato_invalido` em `systemagro-campo` (usuário não numérico ou PIN com caracteres além de dígitos, sem gravar o texto digitado) | `evento_unico` | `ALTA` | `T1190` | Ativa |
 
 O leitor do `mysql-audit` lê a consulta como o banco lê: o que está num comentário executável (`/*!50000 DROP TABLE x */`, `/*M!100100 ... */`) conta, porque o banco roda; o que está num comentário comum ou num texto entre aspas não conta (`CREATE TABLE nota (t VARCHAR(60) DEFAULT 'DROP TABLE area')` não é um `DROP`).
 
