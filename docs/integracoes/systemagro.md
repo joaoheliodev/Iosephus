@@ -15,7 +15,7 @@ flowchart LR
     CW -->|"logs:FilterLogEvents\n(papel IAM da EC2)"| COL["coletor-cloudwatch\n(perfil coletor)"]
     COL -->|"POST /api/eventos\nchave ios_... + id_origem"| API["API FastAPI\n(127.0.0.1)"]
     API -->|"SHA-256 + OCSF"| MONGO[("MongoDB\neventos · evidencias")]
-    MONGO --> MOTOR["Motor de correlação\n(regras 15 e 20–29)"]
+    MONGO --> MOTOR["Motor de correlação\n(regras 15 e 20–31)"]
     MOTOR --> INC[("Incidente com SLA\nMySQL e painel SOC")]
 ```
 
@@ -230,6 +230,8 @@ Cada linha JSON (sem PIN, senha nem salário) é normalizada pelo leitor `api/ap
 | `pin_trocado` | PIN de trabalhador ou senha de administrador trocada | `3001` / `3` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
 | `conta_desativada` | Acesso de trabalhador ou administrador encerrado | `3001` / `5` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
 | `usuario_bloqueado` | Conta bloqueada após erros seguidos | `3001` / `9` / `1` | `usuario`, `usuario_id`, `papel`, `ip` |
+| `sessoes_encerradas` | Encerramento administrativo de sessões (sem trocar PIN/senha) | `3001` / `99` / `1` | `usuario`, `usuario_id`, `papel`, `por`, `por_id`, `ip`, `motivo` |
+| `folha_importada` | Importação de CSV da folha confirmada (só contagem de linhas, sem salários nem nomes) | `6005` / `5` / `1` | `usuario`, `usuario_id`, `papel`, `ip`, `motivo` (`linhas:<N>`) |
 
 Eventos desconhecidos entram apenas com o log bruto, sem derrubar o lote.
 
@@ -313,4 +315,4 @@ Conferidos na revisão de 21/12/2026 e na simulação de ataques ao SystemAgro (
 3. **Folha aberta de madrugada**: o motor não tem faixa de horário. A regra 29 fica como trilha em `BAIXA` (a menor severidade aceita) para toda abertura.
 4. **Regras 25 e 27 juntas**: criar um administrador dispara as duas (a 25 em `BAIXA`, a 27 em `MEDIA`). Ficou assim de propósito: a 25 é a trilha de toda conta criada.
 5. **Site e API**: o Iosephus não recebe o log do Caddy, então tentativas de invasão pelo site que o SystemAgro recusa (rotas de administrador, cookie forjado, pedidos de outro site, varredura de caminhos) não aparecem. Só os logins aparecem, pelo `logs/seguranca.log`.
-6. **No SystemAgro**: a importação da folha por CSV e o encerramento de sessões avulso não gravam evento no `logs/seguranca.log`.
+6. **Regras para `folha_importada` e `sessoes_encerradas`**: os dois eventos já são reconhecidos pelo leitor `systemagro-campo` (e apelido `agrogestor-campo`), mas ainda não têm regras de alerta próprias (entram normalizados para auditoria/consulta).

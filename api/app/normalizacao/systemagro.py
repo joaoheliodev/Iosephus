@@ -13,8 +13,18 @@ chuta PIN só aparece neste log. Os campos são os que o SystemAgro grava (lib/l
   {"quando": "2026-12-20T13:07:00.000Z", "origem": "systemagro-campo", "evento": "conta_desativada",
    "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador", "por_id": 1,
    "por": "Dono Exemplo", "ip": "203.0.113.10"}
+  {"quando": "2026-12-20T13:10:00.000Z", "origem": "systemagro-campo", "evento": "folha_importada",
+   "motivo": "linhas:12", "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador",
+   "ip": "203.0.113.10"}
+  {"quando": "2026-12-20T13:12:00.000Z", "origem": "systemagro-campo", "evento": "sessoes_encerradas",
+   "motivo": "celular_perdido", "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador",
+   "por_id": 1, "por": "Dono Exemplo", "ip": "203.0.113.10"}
 
 Também reconhece `conta_reativada` (mesmos campos de `conta_desativada`).
+`folha_importada` traz apenas a contagem de linhas em `motivo` (`linhas:<N>`): nunca espere, leia ou exija
+valores/salários ou nomes da planilha.
+`sessoes_encerradas` usa `class_uid: 3001` (`activity_id: 99`), não `3002`, para não contar como login
+bem-sucedido na regra 15 (`forca_bruta_com_sucesso`).
 O formato antigo `agrogestor-campo` continua aceito como apelido deste mesmo leitor.
 Nunca vem PIN, senha nem salário. Evento desconhecido entra só com o bruto.
 """
@@ -34,6 +44,10 @@ CONTA = {                                                          # Account Cha
     "pin_trocado": 3,
     "conta_desativada": 5,
     "usuario_bloqueado": 9,
+    "sessoes_encerradas": 99,
+}
+DADOS = {                                                          # Datastore Activity 6005: activity_id
+    "folha_importada": 5,
 }
 TEXTO_MAX = 120
 
@@ -78,4 +92,6 @@ def normalizar(evento: dict) -> dict | None:
         if d.get("por") is not None or d.get("por_id") is not None:
             corpo["actor"] = {"user": {"name": _texto(d.get("por")), "uid": _texto(d.get("por_id"))}}
         return corpo
+    if tipo in DADOS:
+        return base | {"class_uid": 6005, "activity_id": DADOS[tipo], "status_id": 1, "user": alvo}
     return None

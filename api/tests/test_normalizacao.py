@@ -332,6 +332,80 @@ def test_systemagro_senha_confirmada_abrir_folha():
     assert corpo["unmapped"]["papel"] == "administrador"
 
 
+def test_systemagro_folha_importada():
+    base = {
+        "quando": "2026-12-20T13:10:00.000Z",
+        "evento": "folha_importada",
+        "motivo": "linhas:12",
+        "usuario_id": 1,
+        "usuario": "Dono Exemplo",
+        "papel": "administrador",
+        "ip": "203.0.113.10",
+    }
+    novo = _sys(base | {"origem": "systemagro-campo"}, formato="systemagro-campo")
+    antigo = _sys(base | {"origem": "agrogestor-campo"}, formato="agrogestor-campo")
+    for corpo, esperado in ((novo, "systemagro-campo@1"), (antigo, "agrogestor-campo@1")):
+        assert (corpo["class_uid"], corpo["activity_id"], corpo["status_id"]) == (6005, 5, 1)
+        assert corpo["user"] == {"name": "Dono Exemplo", "uid": "1"}
+        assert corpo["src_endpoint"] == {"ip": "203.0.113.10"}
+        assert corpo["unmapped"] == {"evento": "folha_importada", "motivo": "linhas:12", "papel": "administrador"}
+        assert corpo["metadata"]["parser"] == esperado
+        assert "actor" not in corpo
+    # Mesmo se vier algum campo extra indevido, o parser ignora e não copia para o OCSF.
+    com_extra = _sys(base | {"origem": "systemagro-campo", "valor": 1234.56, "funcionario": "Fulano Fictício"})
+    texto_ocsf = json.dumps({k: v for k, v in com_extra.items() if k != "time"})
+    assert "1234.56" not in texto_ocsf and "Fulano Fictício" not in texto_ocsf
+    # Também aceita payload mínimo sem exigir campos extras.
+    minimo = _sys({"evento": "folha_importada", "motivo": "linhas:0"})
+    assert (minimo["class_uid"], minimo["activity_id"], minimo["status_id"]) == (6005, 5, 1)
+    assert minimo["unmapped"]["motivo"] == "linhas:0"
+
+
+def test_systemagro_sessoes_encerradas():
+    base = {
+        "quando": "2026-12-20T13:12:00.000Z",
+        "evento": "sessoes_encerradas",
+        "motivo": "celular_perdido",
+        "usuario_id": 4,
+        "usuario": "Trabalhador Exemplo",
+        "papel": "trabalhador",
+        "por_id": 1,
+        "por": "Dono Exemplo",
+        "ip": "203.0.113.10",
+    }
+    novo = _sys(base | {"origem": "systemagro-campo"}, formato="systemagro-campo")
+    antigo = _sys(base | {"origem": "agrogestor-campo"}, formato="agrogestor-campo")
+    for corpo, esperado in ((novo, "systemagro-campo@1"), (antigo, "agrogestor-campo@1")):
+        assert (corpo["class_uid"], corpo["activity_id"], corpo["status_id"]) == (3001, 99, 1)
+        assert corpo["user"] == {"name": "Trabalhador Exemplo", "uid": "4"}
+        assert corpo["actor"]["user"] == {"name": "Dono Exemplo", "uid": "1"}
+        assert corpo["src_endpoint"] == {"ip": "203.0.113.10"}
+        assert corpo["unmapped"] == {
+            "evento": "sessoes_encerradas",
+            "motivo": "celular_perdido",
+            "papel": "trabalhador",
+        }
+        assert corpo["metadata"]["parser"] == esperado
+
+
+def test_systemagro_lote_misto_com_eventos_novos():
+    lote = [
+        {"evento": "login_ok", "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador", "ip": "203.0.113.10"},
+        {"evento": "folha_importada", "motivo": "linhas:5", "usuario_id": 1, "usuario": "Dono Exemplo", "papel": "administrador", "ip": "203.0.113.10"},
+        {"evento": "sessoes_encerradas", "motivo": "troca_aparelho", "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador", "por_id": 1, "por": "Dono Exemplo", "ip": "203.0.113.10"},
+        {"evento": "usuario_bloqueado", "usuario_id": 4, "usuario": "Trabalhador Exemplo", "papel": "trabalhador", "ip": "198.51.100.7"},
+        {"evento": "evento_desconhecido_futuro", "usuario": "Outro"},
+    ]
+    resultados = [_sys(e) for e in lote]
+    assert [(r["class_uid"], r["activity_id"]) if r else None for r in resultados] == [
+        (3002, 1),
+        (6005, 5),
+        (3001, 99),
+        (3001, 9),
+        None,
+    ]
+
+
 def test_systemagro_entrada_estranha():
     assert _sys("não é json") is None
     assert _sys("[1, 2]") is None
