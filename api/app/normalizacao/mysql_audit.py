@@ -104,7 +104,7 @@ def _limpar(consulta: str, *, manter_nomes: bool = False) -> str:
 def comando(consulta: str) -> str:
     """'  /* x */ drop  table if exists t' -> 'DROP TABLE'. Nomes entre aspas e comentários não contam,
     mas o que está num comentário executável (/*! ... */) conta, porque o banco roda."""
-    limpa = _limpar(consulta[:2000])
+    limpa = _limpar(consulta)
     palavras = [p.upper() for p in PALAVRA.findall(limpa)[:12]]
     if not palavras:
         return ""
@@ -114,6 +114,8 @@ def comando(consulta: str) -> str:
     if verbo in ("CREATE", "DROP", "ALTER", "RENAME"):
         for p in palavras[1:]:
             if p == "TEMPORARY":                          # tabela temporária some sozinha no fim da sessão
+                if verbo == "CREATE" and COPIA.search(limpa):
+                    return "CREATE TABLE AS SELECT"       # copia os dados de outra tabela (staging)
                 return f"{verbo} TEMPORARY TABLE"
             if p in OBJETOS:
                 if verbo == "CREATE" and p == "TABLE" and COPIA.search(limpa):

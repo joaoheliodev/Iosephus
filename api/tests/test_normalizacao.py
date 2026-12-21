@@ -199,7 +199,23 @@ def test_mysql_copia_de_tabela():
     assert comando("CREATE TABLE IF NOT EXISTS c (SELECT * FROM u)") == "CREATE TABLE AS SELECT"
     assert comando("CREATE TABLE c LIKE u") == "CREATE TABLE"                          # só a estrutura
     assert comando("CREATE TABLE `select` (a INT DEFAULT 'select')") == "CREATE TABLE"
-    assert comando("CREATE TEMPORARY TABLE t AS SELECT 1") == "CREATE TEMPORARY TABLE"
+    assert comando("CREATE TEMPORARY TABLE t (a INT)") == "CREATE TEMPORARY TABLE"
+    assert comando("CREATE TEMPORARY TABLE t AS SELECT 1") == "CREATE TABLE AS SELECT"
+
+
+def test_mysql_comentario_ou_espacos_longos_antes_do_verbo():
+    from app.normalizacao.mysql_audit import comando
+    comentario = "/* " + ("a" * 2500) + " */ "
+    espacos = " " * 2500
+    assert comando(f"{comentario}DROP TABLE aplicacao") == "DROP TABLE"
+    assert comando(f"{espacos}TRUNCATE TABLE aplicacao") == "TRUNCATE TABLE"
+    assert comando(f"{comentario}ALTER TABLE usuario_campo ADD COLUMN x INT") == "ALTER TABLE"
+    assert comando(f"{comentario}GRANT ALL ON *.* TO 'x'@'%'") == "GRANT"
+    assert comando(f"{comentario}CREATE USER 'invasor'@'%' IDENTIFIED BY 'x'") == "CREATE USER"
+    corpo = _my(f"20261220 22:36:35,h,admin,10.0.0.9,51,156,QUERY,db,'{comentario}DROP TABLE `folha`',0")
+    assert (corpo["unmapped"]["comando"], corpo["class_uid"], corpo["activity_id"], corpo["table"]["name"]) == (
+        "DROP TABLE", 6005, 7, "folha"
+    )
 
 
 def test_mysql_troca_de_senha():
