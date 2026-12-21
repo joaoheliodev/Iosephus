@@ -365,6 +365,50 @@ def test_regras_equipe_e_folha_existem_e_rodar_de_novo_nao_muda_nada(mysql_root)
     assert depois == antes
 
 
+def test_regras_login_existem_disparam_e_rodar_de_novo_nao_muda_nada(mysql_root, mongo_root, correlacionar, chave, cliente_api):
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[2] / "db" / "mysql" / "06_regras_login.sql").read_text("utf-8")
+    with mysql_root.connect() as c:
+        antes = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 32 AND 33")).all()
+    assert [r.id for r in antes] == [32, 33]
+    sem_comentarios = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
+    with mysql_root.begin() as c:
+        for comando in (p.strip() for p in sem_comentarios.split(";")):
+            if comando:
+                c.exec_driver_sql(comando)
+    with mysql_root.connect() as c:
+        depois = c.execute(text("SELECT id, versao, condicao FROM regras_deteccao WHERE id BETWEEN 32 AND 33")).all()
+    assert depois == antes
+
+    agora = _agora() - timedelta(minutes=1)
+    _enviar(cliente_api, chave, [
+        # Deve disparar regra 32 (admin + aparelho_conhecido=false)
+        _agro(agora, evento="login_ok", usuario_id=1, usuario="Dono Exemplo",
+              papel="administrador", ip="192.0.2.201", aparelho_conhecido=False),
+        # NÃO deve disparar regra 32 (true, ausente, trabalhador)
+        _agro(agora, evento="login_ok", usuario_id=1, usuario="Dono Exemplo",
+              papel="administrador", ip="192.0.2.202", aparelho_conhecido=True),
+        _agro(agora, evento="login_ok", usuario_id=1, usuario="Dono Exemplo",
+              papel="administrador", ip="192.0.2.203"),
+        _agro(agora, evento="login_ok", usuario_id=2, usuario="Trabalhador Exemplo",
+              papel="trabalhador", ip="192.0.2.204", aparelho_conhecido=False),
+        # Deve disparar regra 33 já no 1º evento (ALTA)
+        _agro(agora, evento="login_falhou", motivo="formato_invalido",
+              ip="198.51.100.151"),
+    ])
+    correlacionar()
+
+    a32 = _alertas(mongo_root, 32)
+    ips32 = [a["resumo"]["ip_origem"] for a in a32]
+    assert ips32 == ["192.0.2.201"]
+    assert a32[0]["severidade"] == "MEDIA" and a32[0]["status"] == "PROMOVIDO"
+
+    a33 = _alertas(mongo_root, 33, **{"resumo.ip_origem": "198.51.100.151"})
+    assert len(a33) == 1
+    assert a33[0]["severidade"] == "ALTA" and a33[0]["status"] == "PROMOVIDO"
+
+
 def test_do_cloudwatch_ao_incidente(cliente_api, novo_coletor, como_motor, mongo_root, tmp_path):
     """Linha do plugin de auditoria no "CloudWatch" -> coletor -> API -> motor -> incidente, duas vezes."""
     from app import motor
