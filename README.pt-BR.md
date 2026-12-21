@@ -415,7 +415,7 @@ Desligada, a instância custa só o disco e os backups. Com `-c email_alerta=...
 ```bash
 pip install -r api/requirements-dev.txt
 
-# Suíte da API (144 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
+# Suíte da API (148 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
 # GRANTs, roles, $jsonSchema e TTL da produção. Sobe os bancos, testa e apaga tudo no fim.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # argumentos vão para o pytest
@@ -466,7 +466,7 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── incidentes.py          # Fila, KPIs, detalhe com integridade, assumir, mudar status
 │   │   ├── cli.py                 # CLI de administração
 │   │   └── static/                # Dashboard SOC (HTML/CSS/JS puro, CSP restrita)
-│   └── tests/                     # 144 testes: conftest.py sobe as contas de cada processo
+│   └── tests/                     # 148 testes: conftest.py sobe as contas de cada processo
 ├── coletores/
 │   └── fontes.exemplo.json        # Exemplo de configuração das fontes do CloudWatch Logs
 ├── db/
