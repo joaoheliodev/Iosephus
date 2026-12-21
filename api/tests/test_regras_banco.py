@@ -131,8 +131,23 @@ def test_grant_pelo_socket_sem_ip_tambem_vira_alerta(cliente_api, chave, correla
     assert alerta["resumo"]["descricao"] == "GRANT por dba_socket de origem sem IP"
 
 
+def _inicio_num_balde(duracao: timedelta, janela_min: int) -> datetime:
+    """Começo (no passado) de uma rajada de `duracao` que cabe inteira num balde da janela da regra.
+
+    O limiar_por_ip avalia um alerta por balde fixo de `janela_min`. Uma rajada com mais eventos que o limiar
+    que atravessa a divisa entre dois baldes pode passar do limiar nos dois e gerar 2 alertas (agrupados no
+    mesmo incidente). Para o teste contar 1 alerta sem depender do relógio, a rajada cabe num balde só.
+    """
+    tamanho = janela_min * 60
+    agora = _agora()
+    comeco = agora - timedelta(seconds=agora.timestamp() % tamanho)
+    if agora - comeco <= duracao:
+        comeco -= timedelta(seconds=tamanho)
+    return comeco
+
+
 def test_senhas_erradas_sem_acerto(cliente_api, chave, correlacionar, mongo_root):
-    inicio = _agora() - timedelta(minutes=5)
+    inicio = _inicio_num_balde(timedelta(seconds=10 * 11), janela_min=10)   # regra 23: janela de 10 min
     eventos = [_mysql(inicio + timedelta(seconds=10 * i), "admin", "192.0.2.14", "FAILED_CONNECT", retorno=1045)
                for i in range(12)]
     eventos += [_mysql(inicio + timedelta(seconds=10 * i), "admin", "192.0.2.15", "FAILED_CONNECT", retorno=1045)
