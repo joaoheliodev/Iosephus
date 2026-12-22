@@ -118,7 +118,8 @@ def test_fluxo_completo(ambiente, como_motor, chave, mysql_root):
     d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
     assert {e["integridade"] for e in d["evidencias"]} == {"INTEGRA"}
     assert d["vulnerabilidades"][0]["cve_id"] == "CVE-2019-0708"
-    assert d["alerta"]["enriquecimento"]["tags"] == ["rdp-bruteforce", "botnet"]
+    assert d["alerta"]["enriquecimento"] == {"ip": "203.0.113.45", "tags": ["rdp-bruteforce", "botnet"],
+                                             "confianca": 90}
     assert d["incidente"]["aberto_em"].endswith("Z") or "+00:00" in d["incidente"]["aberto_em"]
 
     # Quem tem root no MongoDB e altera a evidência é denunciado pelo hash guardado no MySQL: tanto no

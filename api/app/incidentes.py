@@ -137,8 +137,8 @@ def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"
             enr = a.get("enriquecimento")
             alerta = {"id": str(a["_id"]), "regra": a.get("regra"), "resumo": a.get("resumo"),
                       "severidade": a.get("severidade"),
-                      "enriquecimento": ({"tags": enr.get("tags"), "confianca": enr.get("confianca")}
-                                         if enr else None)}
+                      "enriquecimento": ({"ip": enr.get("ip"), "tags": enr.get("tags"),
+                                          "confianca": enr.get("confianca")} if enr else None)}
 
     return {
         "incidente": linha(inc) | {"cliente": cliente, "analista": analista},

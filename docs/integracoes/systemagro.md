@@ -303,7 +303,9 @@ A regra 26 não muda, porque o banco não passa pela Cloudflare.
 
    A coluna de uso deve deixar de mostrar `nunca usado` assim que o primeiro lote chegar.
 
-3. **Teste de ponta a ponta**:
+3. **Ver o projeto no painel**: na aba **Projetos** (`http://localhost:8000/#projetos`), o SystemAgro tem de aparecer como *Conectado*, com uma linha para o banco e outra para os logins. O coletor avisa que está vivo a cada ciclo, mesmo sem log novo; depois de 5 minutos sem aviso, a situação vira *Sem sinal*.
+
+4. **Teste de ponta a ponta**:
    - **Celular (regra 24)**: com um usuário de teste, erre o PIN **10 vezes em até 15 minutos** no mesmo aparelho. O SystemAgro bloqueia o usuário no 5º erro, mas as tentativas seguintes também entram no log como `login_falhou` (motivo `bloqueado` ou `travado`) e contam para a regra. Não use a conta de um trabalhador de verdade, porque ela pode ficar travada até o administrador dar um PIN novo.
    - **Banco (regra 23)**: de uma máquina com acesso à porta 3306 do RDS, tente conectar com a senha errada **10 vezes em até 10 minutos**.
    - Abra o painel SOC (`TunelDashboard` → `http://localhost:8000`) e aguarde até cerca de 1 a 2 minutos (ciclo do coletor + ciclo de 30 s do motor): o incidente deve aparecer com as evidências íntegras.
@@ -319,6 +321,7 @@ A regra 26 não muda, porque o banco não passa pela Cloudflare.
 | `Is a directory` ou `PermissionError` em `/config/fontes.json` | O arquivo não existia antes do `docker compose up -d` (o Docker criou uma pasta vazia) ou não tem leitura para o usuário `10001`. Remova a pasta se foi criada, copie o arquivo e rode `chmod 644`. |
 | `ResourceNotFoundException` nos logs | `regiao` errada ou nome do `grupo` no `fontes.json` não existe ainda no CloudWatch Logs. |
 | `AccessDeniedException` ao chamar `FilterLogEvents` | Falta a permissão `-c coletor_grupos_logs=...` no `cdk deploy` (passo 6), o ARN não tem `:*` no fim, ou o RDS está em outra conta da AWS. |
+| Aba Projetos mostra *Sem sinal* | O coletor parou ou não conseguiu ler todas as fontes. Veja o motivo com `docker compose logs --tail=50 coletor-cloudwatch`. |
 | Coletor ficou parado ou a API caiu | Não há perda imediata: o ponto de leitura fica salvo no volume Docker `coletor-estado` (`/estado/cloudwatch.json`) e só avança depois que a API confirma o lote (`201`). Ao voltar, o coletor retoma de onde parou com sobreposição de 15 min, sem duplicar eventos (graças ao `id_origem`). |
 
 ## Limites conhecidos
@@ -331,3 +334,4 @@ Conferidos na revisão de 21/12/2026 e na simulação de ataques ao SystemAgro (
 4. **Regras 25 e 27 juntas**: criar um administrador dispara as duas (a 25 em `BAIXA`, a 27 em `MEDIA`). Ficou assim de propósito: a 25 é a trilha de toda conta criada.
 5. **Site e API**: o Iosephus não recebe o log do Caddy, então tentativas de invasão pelo site que o SystemAgro recusa (rotas de administrador, cookie forjado, pedidos de outro site, varredura de caminhos) não aparecem. Só os logins aparecem, pelo `logs/seguranca.log`. Quem for ligar o log do Caddy com o site atrás da Cloudflare precisa tirar o IP de `request.headers.Cf-Connecting-Ip`, e só quando o `remote_ip` estiver numa faixa dela: quem fala direto com o servidor pode inventar esse cabeçalho.
 6. **Regras para `folha_importada` e `sessoes_encerradas`**: os dois eventos já são reconhecidos pelo leitor `systemagro-campo` (e apelido `agrogestor-campo`), mas ainda não têm regras de alerta próprias (entram normalizados para auditoria/consulta).
+7. **Só uma das fontes falhando**: o sinal do coletor para, mas os eventos da outra fonte também contam como contato. Enquanto eles chegarem, o projeto continua *Conectado*; quem mostra a falha é a coluna *Último evento* da fonte parada.

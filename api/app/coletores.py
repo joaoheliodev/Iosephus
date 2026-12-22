@@ -22,6 +22,7 @@ from .db import mysql, utc
 FORMATO = re.compile(r"^ios_([1-9][0-9]{0,9})_([A-Za-z0-9_-]{43})$")
 CACHE_S = 30   # uma revogação vale em até 30 s, sem reiniciar a API
 USO_S = 60     # ultimo_uso_em é gravado no máximo uma vez por minuto por coletor
+SINAL_S = 300  # um coletor vivo usa a chave a cada ciclo (POST /api/sinal); passou disso, está sem sinal
 _HASH_FALSO = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
 
 _cache: dict[int, tuple[float, object]] = {}
@@ -81,6 +82,17 @@ def autenticar(chave: str) -> Coletor | None:
         return None
     _registrar_uso(linha.id)
     return Coletor(linha.id, linha.organizacao_id)
+
+
+def situacao(coletor, agora: datetime) -> str:
+    """REVOGADO, VENCIDO, NUNCA_USADO, SEM_SINAL ou ATIVO, a partir de uma linha da tabela coletores."""
+    if coletor.revogado_em is not None:
+        return "REVOGADO"
+    if coletor.expira_em is not None and utc(coletor.expira_em) <= agora:
+        return "VENCIDO"
+    if coletor.ultimo_uso_em is None:
+        return "NUNCA_USADO"
+    return "SEM_SINAL" if agora - utc(coletor.ultimo_uso_em) > timedelta(seconds=SINAL_S) else "ATIVO"
 
 
 def esquecer_cache() -> None:

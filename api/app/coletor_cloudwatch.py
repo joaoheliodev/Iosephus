@@ -109,9 +109,10 @@ def gravar_estado(caminho: Path, estado: dict) -> None:
 # ---------------------------------------------------------------------------
 # Entrega na API
 # ---------------------------------------------------------------------------
-def entregador_http(url_base: str, chave: str, timeout: float = 30) -> Callable[[dict], tuple[int, dict, dict]]:
-    """POST /api/eventos com a chave do coletor. Devolve (status, corpo, cabeçalhos)."""
-    destino = url_base.rstrip("/") + "/api/eventos"
+def entregador_http(url_base: str, chave: str, timeout: float = 30,
+                    caminho: str = "/api/eventos") -> Callable[[dict], tuple[int, dict, dict]]:
+    """POST no caminho com a chave do coletor. Devolve (status, corpo, cabeçalhos)."""
+    destino = url_base.rstrip("/") + caminho
 
     def enviar(lote: dict) -> tuple[int, dict, dict]:
         pedido = urllib.request.Request(destino, data=json.dumps(lote).encode(), method="POST",
@@ -235,12 +236,26 @@ def coletar_fonte(fonte: Fonte, cloudwatch, enviar, estado: dict, agora: datetim
     return resultado
 
 
+def dar_sinal(sinalizar) -> None:
+    """Diz à API que o coletor está vivo. Sem isto, uma noite sem log pareceria um coletor caído no painel."""
+    try:
+        status, _, _ = sinalizar({})
+    except ErroDeEntrega as erro:
+        log.warning("sinal não entregue: %s", erro)
+        return
+    if status != 200:
+        log.warning("sinal recusado: a API respondeu %s", status)
+
+
 def ciclo(fontes: list[Fonte], clientes: Callable[[str], object], enviar, caminho_estado: Path,
-          agora: datetime | None = None, sobreposicao: timedelta = timedelta(minutes=15)) -> dict[str, Resultado]:
-    """Um ciclo por todas as fontes. Uma fonte com erro não impede as outras; o estado é gravado no fim."""
+          agora: datetime | None = None, sobreposicao: timedelta = timedelta(minutes=15),
+          sinalizar=None) -> dict[str, Resultado]:
+    """Um ciclo por todas as fontes. Uma fonte com erro não impede as outras; o estado é gravado no fim.
+    O sinal (sinalizar) só sai se todas foram lidas: com a AWS fora, o painel tem de mostrar a falta dele."""
     agora = agora or datetime.now(timezone.utc)
     estado = ler_estado(caminho_estado)
     resultados = {}
+    falhou = False
     for fonte in fontes:
         try:
             resultados[fonte.chave] = r = coletar_fonte(fonte, clientes(fonte.regiao), enviar, estado, agora,
@@ -248,8 +263,11 @@ def ciclo(fontes: list[Fonte], clientes: Callable[[str], object], enviar, caminh
             log.info("%s: %s lidos, %s novos, %s já tinham entrado, %s ignorados, %s recusados",
                      fonte.grupo, r.lidos, r.enviados, r.duplicados, r.ignorados, r.recusados)
         except Exception:
+            falhou = True
             log.exception("%s: ciclo falhou; tenta de novo no próximo, do mesmo ponto", fonte.grupo)
         gravar_estado(caminho_estado, estado)
+    if sinalizar and not falhou:
+        dar_sinal(sinalizar)
     return resultados
 
 
@@ -277,13 +295,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     fontes = FONTES.validate_json(Path(os.environ.get("COLETOR_FONTES", "/config/fontes.json")).read_bytes())
     caminho_estado = Path(os.environ.get("COLETOR_ESTADO", "/estado/cloudwatch.json"))
-    enviar = entregador_http(os.environ.get("IOSEPHUS_URL", "http://127.0.0.1:8000"), chave)
+    url = os.environ.get("IOSEPHUS_URL", "http://127.0.0.1:8000")
+    enviar = entregador_http(url, chave)
+    sinalizar = entregador_http(url, chave, caminho="/api/sinal")
     intervalo = int(os.environ.get("COLETOR_INTERVALO_S", "60"))
     sobreposicao = timedelta(minutes=int(os.environ.get("COLETOR_SOBREPOSICAO_MIN", "15")))
     clientes = _clientes_boto3()
     log.info("coletor do CloudWatch: %s fonte(s), um ciclo a cada %s s", len(fontes), intervalo)
     while True:
-        ciclo(fontes, clientes, enviar, caminho_estado, sobreposicao=sobreposicao)
+        ciclo(fontes, clientes, enviar, caminho_estado, sobreposicao=sobreposicao, sinalizar=sinalizar)
         if args.uma_vez:
             return 0
         time.sleep(intervalo)
