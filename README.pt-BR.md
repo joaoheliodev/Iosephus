@@ -110,6 +110,7 @@ Se o processo cair entre os passos, a **reconciliação** (a cada 5 min) termina
   - Login em dois passos: senha e depois o código de 6 dígitos do aplicativo autenticador.
   - Fila ordenada pelo prazo do SLA e KPIs (*Abertos*, *Críticos*, *Sem analista*, *SLA estourado*), atualizados a cada 30 s.
   - Ao abrir um incidente, confere cada evidência (`INTEGRA`, `ADULTERADA` ou `AUSENTE`) e a corrente do histórico (`CADEIA ÍNTEGRA` ou `CADEIA QUEBRADA`).
+  - Aba **Projetos** (`/#projetos`): quem está conectado, o que cada um envia e de onde, o último evento de cada fonte e os incidentes abertos. Um coletor que parou aparece como *Sem sinal* em 5 min, em vez de se esconder atrás de uma fila vazia.
   - O token dura 30 min e é renovado sozinho enquanto o painel está aberto, até o teto de 8 h. **Sair revoga a sessão no servidor.**
 
 ---
@@ -255,7 +256,7 @@ A regra 15 foi conferida contra um **PostgreSQL 17 de verdade**: 25 senhas errad
 
 ## Coletor do CloudWatch Logs
 
-O serviço opcional `coletor-cloudwatch` (`docker-compose.yml`, ligado com `COMPOSE_PROFILES=coletor`) busca os grupos do AWS CloudWatch Logs listados em `coletores/fontes.json` (modelo em `coletores/fontes.exemplo.json`), envia para `POST /api/eventos` com uma chave de coletor (`coletor-criar`) e guarda até onde leu no volume Docker `coletor-estado`. Não guarda senha de banco, não abre porta e usa o papel IAM da EC2 pelo IMDSv2 — dando só leitura (`logs:FilterLogEvents`) nos grupos informados via `-c coletor_grupos_logs=ARN1,ARN2` no CDK.
+O serviço opcional `coletor-cloudwatch` (`docker-compose.yml`, ligado com `COMPOSE_PROFILES=coletor`) busca os grupos do AWS CloudWatch Logs listados em `coletores/fontes.json` (modelo em `coletores/fontes.exemplo.json`), envia para `POST /api/eventos` com uma chave de coletor (`coletor-criar`) e guarda até onde leu no volume Docker `coletor-estado`. Quando lê todas as fontes, avisa em `POST /api/sinal`, mesmo sem log novo: é o que mantém o projeto como *Conectado* no painel. Não guarda senha de banco, não abre porta e usa o papel IAM da EC2 pelo IMDSv2 — dando só leitura (`logs:FilterLogEvents`) nos grupos informados via `-c coletor_grupos_logs=ARN1,ARN2` no CDK.
 
 Passo a passo completo para ligar o **SystemAgro** (RDS MySQL + log de segurança do celular): [`docs/integracoes/systemagro.md`](docs/integracoes/systemagro.md).
 
@@ -274,6 +275,8 @@ Passo a passo completo para ligar o **SystemAgro** (RDS MySQL + log de seguranç
 | `POST` | `/api/auth/sair` | Bearer JWT | Revoga a sessão no servidor |
 | `GET` | `/api/auth/eu` | Bearer JWT | Dados e permissões do usuário logado |
 | `POST` | `/api/eventos` | `X-API-Key` (chave do coletor) | Lote de 1 a 1.000 eventos; `lote_id` torna o reenvio seguro |
+| `POST` | `/api/sinal` | `X-API-Key` (chave do coletor) | O coletor está vivo, mesmo sem evento novo |
+| `GET` | `/api/projetos` | Bearer JWT (`incidente.ler`) | Projetos conectados: situação e último contato do coletor, fontes e incidentes abertos |
 | `GET` | `/api/incidentes` | Bearer JWT (`incidente.ler`) | Incidentes ordenados por SLA (`?abertos=true\|false`) |
 | `GET` | `/api/incidentes/resumo` | Bearer JWT (`incidente.ler`) | Contadores do dashboard |
 | `GET` | `/api/incidentes/{id}` | Bearer JWT (`incidente.ler`) | Detalhe, ativos, CVEs abertas, evidências conferidas, histórico e integridade da corrente |
@@ -416,7 +419,7 @@ Desligada, a instância custa só o disco e os backups. Com `-c email_alerta=...
 ```bash
 pip install -r api/requirements-dev.txt
 
-# Suíte da API (158 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
+# Suíte da API (162 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
 # GRANTs, roles, $jsonSchema e TTL da produção. Sobe os bancos, testa e apaga tudo no fim.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # argumentos vão para o pytest
@@ -436,6 +439,7 @@ O que a suíte cobre, entre outras coisas:
 - **Autenticação**: login em dois passos, código repetido recusado, limite de códigos, Sair, troca de senha derrubando sessões, teto da renovação, tokens forjados, limitador valendo **entre 4 processos**, vetores de teste da RFC 6238.
 - **Ingestão**: chave revogada, vencida ou de outra organização, reenvio de lote, deduplicação por `id_origem` entre lotes, relógio fora da faixa, inteiro maior que 64 bits, parsers OCSF (`windows-security`, `postgresql`, `mysql-audit`, `systemagro-campo` / apelido `agrogestor-campo`).
 - **Coletor CloudWatch e CDK**: releitura com sobreposição, persistência do estado, tratamento de `422`/`429`, `ignorar_se_contem` e política IAM mínima `logs:FilterLogEvents` (`coletor_grupos_logs`).
+- **Projetos**: situação do coletor, sinal de vida, fontes, e cada cliente vendo só o próprio projeto.
 - **Worker**: só um líder por vez, e o líder que morre solta a trava.
 
 O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit) roda dois jobs a cada push e pull request: **api** (`testar.sh`, `pip-audit` nas dependências e `fumaca.sh`) e **infra** (pytest com `cdk-nag` e `pip-audit`). O Dependabot propõe atualizações de dependências, actions e imagem base toda semana.
@@ -465,9 +469,10 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── normalizacao/          # Parsers para OCSF: windows.py, postgresql.py, mysql_audit.py, systemagro.py
 │   │   ├── motor.py               # Correlação, promoção e reconciliação
 │   │   ├── incidentes.py          # Fila, KPIs, detalhe com integridade, assumir, mudar status
+│   │   ├── projetos.py            # Projetos conectados: situação, fontes e último contato
 │   │   ├── cli.py                 # CLI de administração
 │   │   └── static/                # Dashboard SOC (HTML/CSS/JS puro, CSP restrita)
-│   └── tests/                     # 158 testes: conftest.py sobe as contas de cada processo
+│   └── tests/                     # 162 testes: conftest.py sobe as contas de cada processo
 ├── coletores/
 │   └── fontes.exemplo.json        # Exemplo de configuração das fontes do CloudWatch Logs
 ├── db/

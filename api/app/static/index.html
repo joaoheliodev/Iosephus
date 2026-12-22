@@ -40,29 +40,42 @@
     </section>
 
     <section id="tela-painel" hidden>
-      <div class="kpis">
-        <div class="kpi"><span class="valor" id="k-abertos">–</span><span class="rotulo">Abertos</span></div>
-        <div class="kpi critico"><span class="valor" id="k-criticos">–</span><span class="rotulo">Críticos</span></div>
-        <div class="kpi"><span class="valor" id="k-fila">–</span><span class="rotulo">Sem analista</span></div>
-        <div class="kpi alerta"><span class="valor" id="k-sla">–</span><span class="rotulo">SLA estourado</span></div>
+      <nav class="abas" aria-label="Seções do painel">
+        <a id="aba-incidentes" href="#incidentes">Incidentes</a>
+        <a id="aba-projetos" href="#projetos">Projetos</a>
+      </nav>
+
+      <div id="secao-incidentes">
+        <div class="kpis">
+          <div class="kpi"><span class="valor" id="k-abertos">–</span><span class="rotulo">Abertos</span></div>
+          <div class="kpi critico"><span class="valor" id="k-criticos">–</span><span class="rotulo">Críticos</span></div>
+          <div class="kpi"><span class="valor" id="k-fila">–</span><span class="rotulo">Sem analista</span></div>
+          <div class="kpi alerta"><span class="valor" id="k-sla">–</span><span class="rotulo">SLA estourado</span></div>
+        </div>
+
+        <div class="colunas">
+          <section class="cartao">
+            <div class="cabecalho">
+              <h2>Fila de incidentes</h2>
+              <label class="alternar"><input type="checkbox" id="mostrar-encerrados"> encerrados</label>
+            </div>
+            <table class="fila">
+              <thead><tr><th>Nº</th><th>Cliente</th><th>Título</th><th>Sev.</th><th>Status</th><th>SLA</th></tr></thead>
+              <tbody id="linhas"></tbody>
+            </table>
+            <p id="vazio" class="vazio" hidden>Nenhum incidente. Rode <code>scripts/simular_ataque.py</code> para gerar um.</p>
+          </section>
+
+          <section class="cartao detalhe" id="detalhe">
+            <p class="vazio">Selecione um incidente.</p>
+          </section>
+        </div>
       </div>
 
-      <div class="colunas">
-        <section class="cartao">
-          <div class="cabecalho">
-            <h2>Fila de incidentes</h2>
-            <label class="alternar"><input type="checkbox" id="mostrar-encerrados"> encerrados</label>
-          </div>
-          <table class="fila">
-            <thead><tr><th>Nº</th><th>Cliente</th><th>Título</th><th>Sev.</th><th>Status</th><th>SLA</th></tr></thead>
-            <tbody id="linhas"></tbody>
-          </table>
-          <p id="vazio" class="vazio" hidden>Nenhum incidente. Rode <code>scripts/simular_ataque.py</code> para gerar um.</p>
-        </section>
-
-        <section class="cartao detalhe" id="detalhe">
-          <p class="vazio">Selecione um incidente.</p>
-        </section>
+      <div id="secao-projetos" hidden>
+        <p id="erro-projetos" class="erro" role="alert" hidden></p>
+        <div id="projetos" class="projetos"></div>
+        <p id="sem-projetos" class="cartao vazio" hidden>Nenhum projeto conectado. Um projeto aparece aqui quando a organização dele ganha uma chave de coletor (<code>coletor-criar</code>).</p>
       </div>
     </section>
   </main>

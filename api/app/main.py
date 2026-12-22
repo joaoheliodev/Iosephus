@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from . import auth, incidentes, ingestao
+from . import auth, incidentes, ingestao, projetos
 from .config import settings
 from .db import mongo, mysql, utc, verificar_schema
 from .limites import LimiteDeCorpo
@@ -36,6 +36,7 @@ app = FastAPI(title="Iosephus SOC", version="0.2.0", lifespan=ciclo_de_vida,
 app.include_router(auth.router)
 app.include_router(ingestao.router)
 app.include_router(incidentes.router)
+app.include_router(projetos.router)
 app.add_middleware(LimiteDeCorpo)  # antes do middleware abaixo: o 413 também leva os cabeçalhos
 
 

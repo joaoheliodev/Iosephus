@@ -112,12 +112,28 @@ async function iniciar() {
   eu = await api("/api/auth/eu");
   $("quem").textContent = `${eu.nome} · ${eu.perfil}`;
   $("tela-login").hidden = true; $("sessao").hidden = false; $("tela-painel").hidden = false;
+  await mostrarSecao();
+}
+
+// ---------------------------------------------------------------- abas (o endereço guarda qual: /#projetos)
+const secao = () => (location.hash === "#projetos" ? "projetos" : "incidentes");
+
+async function mostrarSecao() {
+  for (const nome of ["incidentes", "projetos"]) {
+    $(`secao-${nome}`).hidden = nome !== secao();
+    if (nome === secao()) $(`aba-${nome}`).setAttribute("aria-current", "page");
+    else $(`aba-${nome}`).removeAttribute("aria-current");
+  }
   await atualizar();
 }
 
-// ---------------------------------------------------------------- fila
-async function atualizar() {
+async function atualizar() {   // só a aba que está na tela
   if (!token) return;
+  await (secao() === "projetos" ? atualizarProjetos() : atualizarIncidentes());
+}
+
+// ---------------------------------------------------------------- fila
+async function atualizarIncidentes() {
   const abertos = !$("mostrar-encerrados").checked;
   const [resumo, fila] = await Promise.all([
     api("/api/incidentes/resumo"), api(`/api/incidentes?abertos=${abertos}`),
@@ -228,11 +244,70 @@ async function executar(caminho, corpo) {
   } catch (e) { alert(e.message); }
 }
 
+// ---------------------------------------------------------------- projetos
+function ha(iso) {
+  const min = Math.floor((Date.now() - new Date(iso)) / 60000), h = Math.floor(min / 60), d = Math.floor(h / 24);
+  if (d >= 1) return d === 1 ? "há 1 dia" : `há ${d} dias`;
+  if (h >= 1) return `há ${h} h`;
+  return min < 1 ? "há menos de 1 min" : `há ${min} min`;
+}
+const quando = (iso) => el("time", { datetime: iso, title: fmt(iso) }, ha(iso));
+
+const SITUACAO = {
+  ATIVO: ["Conectado", ""],
+  SEM_SINAL: ["Sem sinal", "Até o coletor voltar, um ataque não aparece na fila."],
+  NUNCA_USADO: ["Nunca enviou", "A chave do coletor existe, mas nada chegou com ela ainda."],
+  VENCIDO: ["Chave vencida", "Crie outra com coletor-criar e troque no coletor."],
+  REVOGADO: ["Desligado", "A chave do coletor foi revogada."],
+};
+const TIPO_DE_FONTE = {
+  autenticacao: "Logins", banco_dados: "Banco de dados", firewall: "Firewall", ids: "Detecção de intrusão",
+  edr: "Antivírus (EDR)", dns: "DNS",
+};
+
+async function atualizarProjetos() {
+  const erro = $("erro-projetos");
+  try {
+    const projetos = await api("/api/projetos");
+    $("projetos").replaceChildren(...projetos.map(projeto));
+    $("sem-projetos").hidden = projetos.length > 0;
+    erro.hidden = true;
+  } catch (e) {
+    erro.textContent = `Não deu para carregar os projetos: ${e.message}`;
+    erro.hidden = false;
+  }
+}
+
+function projeto(p) {
+  const [rotulo, explicacao] = SITUACAO[p.situacao];
+  const n = p.incidentes_abertos;
+  return el("article", { class: "cartao" },
+    el("div", { class: "cabecalho" },
+      el("h2", {}, p.nome), el("span", { class: `situacao ${p.situacao}` }, rotulo)),
+    el("p", {},
+      p.ultimo_contato ? ["Último contato ", quando(p.ultimo_contato), ". "] : null, explicacao, explicacao ? " " : null,
+      n ? el("a", { href: "#incidentes" }, n === 1 ? "Ver 1 incidente aberto" : `Ver ${n} incidentes abertos`)
+        : "Nenhum incidente aberto."),
+    !p.fontes.length ? el("p", { class: "vazio" }, "Nenhum evento em 7 dias.") : el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "O que envia"), el("th", {}, "De onde"),
+        el("th", {}, "Último evento"), el("th", { class: "numero" }, "Eventos em 24 h"))),
+      el("tbody", {}, p.fontes.map((f) => el("tr", {},
+        el("td", {}, f.tipo ? TIPO_DE_FONTE[f.tipo] : "–", f.produto ? el("div", { class: "produto" }, f.produto) : null),
+        f.ativo ? el("td", { class: "mono" }, f.ativo) : el("td", {}, "fora do inventário"),
+        el("td", {}, f.ultimo_evento ? quando(f.ultimo_evento) : "nenhum em 7 dias"),
+        el("td", { class: "numero" }, f.eventos_24h.toLocaleString("pt-BR")))))),
+    el("p", { class: "coletores" }, p.coletores.map((c) => el("span", {},
+      "Coletor ", el("span", { class: "mono" }, c.nome),
+      c.situacao === p.situacao ? "" : ` (${SITUACAO[c.situacao][0].toLowerCase()})`,
+      c.expira_em ? `, chave até ${new Date(c.expira_em).toLocaleDateString("pt-BR")}` : ", chave sem validade"))));
+}
+
 // ---------------------------------------------------------------- início
 $("form-login").addEventListener("submit", entrar);
 $("form-mfa").addEventListener("submit", confirmarCodigo);
 $("sair").addEventListener("click", sair);
 $("mostrar-encerrados").addEventListener("change", atualizar);
+window.addEventListener("hashchange", () => mostrarSecao().catch(() => {}));
 setInterval(() => atualizar().catch(() => {}), 30000);
 setInterval(renovar, 10 * 60 * 1000);
 iniciar().catch(() => sair());

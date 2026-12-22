@@ -185,3 +185,10 @@ def receber(lote: Lote, coletor: Coletor = Depends(chave_coletor)):
             raise
         inseridos = erro.details["nInserted"]          # o resto já tinha chegado num envio anterior
     return {"recebidos": inseridos, "duplicados": len(documentos) - inseridos, "lote_id": lote_id}
+
+
+@router.post("/sinal")
+def sinal(coletor: Coletor = Depends(chave_coletor)):
+    """O coletor leu todas as fontes, mesmo sem nada novo para mandar. Conferir a chave já grava o último uso
+    dela, que o painel mostra como último contato do projeto (app.projetos)."""
+    return {"ok": True}

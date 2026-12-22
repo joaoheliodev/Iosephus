@@ -112,6 +112,7 @@ If the process dies between steps, **reconciliation** (every 5 min) finishes the
   - Two-step login: password, then the 6-digit code from an authenticator app.
   - Queue sorted by SLA deadline and KPIs (*Open*, *Critical*, *Unassigned*, *SLA breached*), refreshed every 30 s.
   - Opening an incident checks every piece of evidence (`INTEGRA`, `ADULTERADA`, or `AUSENTE`) and the history chain (`CADEIA ÍNTEGRA` or `CADEIA QUEBRADA`).
+  - **Projects** tab (`/#projetos`): who is connected, what each one sends and from where, each source's last event, and open incidents. A collector that stopped shows as *Sem sinal* (no signal) within 5 min instead of hiding behind an empty queue.
   - Tokens last 30 min and renew automatically while the dashboard is open, up to an 8-hour ceiling. **Logging out revokes the session on the server.**
 
 ---
@@ -257,7 +258,7 @@ Rule 15 was checked against a **real PostgreSQL 17**: 25 wrong passwords followe
 
 ## CloudWatch Logs Collector
 
-The optional `coletor-cloudwatch` service (`docker-compose.yml`, enabled with `COMPOSE_PROFILES=coletor`) polls AWS CloudWatch Logs groups listed in `coletores/fontes.json` (template in `coletores/fontes.exemplo.json`), sends them to `POST /api/eventos` with a collector key (`coletor-criar`), and keeps its read position in the `coletor-estado` Docker volume. It holds no database passwords, opens no ports, and uses the EC2 instance role via IMDSv2 — granting read-only `logs:FilterLogEvents` on specific log groups with `-c coletor_grupos_logs=ARN1,ARN2` in CDK.
+The optional `coletor-cloudwatch` service (`docker-compose.yml`, enabled with `COMPOSE_PROFILES=coletor`) polls AWS CloudWatch Logs groups listed in `coletores/fontes.json` (template in `coletores/fontes.exemplo.json`), sends them to `POST /api/eventos` with a collector key (`coletor-criar`), and keeps its read position in the `coletor-estado` Docker volume. When it has read every source it calls `POST /api/sinal`, even with no new logs: that is what keeps the project *Conectado* (connected) in the dashboard. It holds no database passwords, opens no ports, and uses the EC2 instance role via IMDSv2 — granting read-only `logs:FilterLogEvents` on specific log groups with `-c coletor_grupos_logs=ARN1,ARN2` in CDK.
 
 For the full setup walkthrough with **SystemAgro** (RDS MySQL + mobile login security log), see [`docs/integracoes/systemagro.md`](docs/integracoes/systemagro.md) (in Portuguese).
 
@@ -276,6 +277,8 @@ For the full setup walkthrough with **SystemAgro** (RDS MySQL + mobile login sec
 | `POST` | `/api/auth/sair` | Bearer JWT | Revokes the session on the server |
 | `GET` | `/api/auth/eu` | Bearer JWT | Current user's data and permissions |
 | `POST` | `/api/eventos` | `X-API-Key` (collector key) | Batch of 1 to 1,000 events; `lote_id` makes retries safe |
+| `POST` | `/api/sinal` | `X-API-Key` (collector key) | The collector is alive, even with no new events |
+| `GET` | `/api/projetos` | Bearer JWT (`incidente.ler`) | Connected projects: collector status and last contact, sources, and open incidents |
 | `GET` | `/api/incidentes` | Bearer JWT (`incidente.ler`) | Incidents sorted by SLA (`?abertos=true\|false`) |
 | `GET` | `/api/incidentes/resumo` | Bearer JWT (`incidente.ler`) | Dashboard counters |
 | `GET` | `/api/incidentes/{id}` | Bearer JWT (`incidente.ler`) | Details, assets, open CVEs, checked evidence, history, and chain integrity |
@@ -418,7 +421,7 @@ When stopped, the instance costs only the disk and the backups. With `-c email_a
 ```bash
 pip install -r api/requirements-dev.txt
 
-# API suite (158 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
+# API suite (162 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
 # roles, $jsonSchema, and TTL as production. Starts the databases, tests, and removes everything.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # arguments go to pytest
@@ -438,6 +441,7 @@ What the suite covers, among other things:
 - **Authentication**: two-step login, replayed code rejected, code attempt limit, logout, password change killing sessions, renewal ceiling, forged tokens, a rate limiter that holds **across 4 processes**, RFC 6238 test vectors.
 - **Ingestion**: revoked, expired, or foreign-organization keys, batch retries, `id_origem` deduplication across batches, out-of-range clocks, integers larger than 64 bits, OCSF parsers (`windows-security`, `postgresql`, `mysql-audit`, `systemagro-campo` / alias `agrogestor-campo`).
 - **CloudWatch collector & CDK**: overlap re-reads, state persistence, `422`/`429` handling, `ignorar_se_contem`, and least-privilege `logs:FilterLogEvents` IAM policy (`coletor_grupos_logs`).
+- **Projects**: collector status, sign of life, sources, and each customer seeing only their own project.
 - **Worker**: only one leader at a time, and a leader that dies releases the lock.
 
 GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) runs two jobs on every push and pull request: **api** (`testar.sh`, `pip-audit` on dependencies, and `fumaca.sh`) and **infra** (pytest with `cdk-nag`, and `pip-audit`). Dependabot proposes weekly updates for dependencies, actions, and the base image.
@@ -467,9 +471,10 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   │   ├── normalizacao/          # OCSF parsers: windows.py, postgresql.py, mysql_audit.py, systemagro.py
 │   │   ├── motor.py               # Correlation, promotion, and reconciliation
 │   │   ├── incidentes.py          # Queue, KPIs, details with integrity checks, claim, status changes
+│   │   ├── projetos.py            # Connected projects: status, sources, and last contact
 │   │   ├── cli.py                 # Admin CLI
 │   │   └── static/                # SOC dashboard (plain HTML/CSS/JS, strict CSP)
-│   └── tests/                     # 158 tests: conftest.py provides each process's account
+│   └── tests/                     # 162 tests: conftest.py provides each process's account
 ├── coletores/
 │   └── fontes.exemplo.json        # Example CloudWatch Logs sources configuration
 ├── db/

@@ -133,6 +133,31 @@ def test_api_fora_do_ar_nao_avanca_o_ponto(estado):
     assert r.enviados == 1
 
 
+def test_sinal_so_quando_leu_todas_as_fontes(estado):
+    """Sem log novo, o sinal é o que diz ao painel que o coletor está vivo. Com uma fonte falhando, ele não sai."""
+    sinais = []
+
+    def sinalizar(corpo):
+        sinais.append(corpo)
+        return 200, {"ok": True}, {}
+    cw, api = CloudWatchFalso([]), ApiFalsa()
+    duas = _fontes() + _fontes(grupo="/systemagro/campo/seguranca", regiao="us-east-2")
+    cc.ciclo(duas, lambda regiao: cw, api, estado, agora=AGORA, sinalizar=sinalizar)
+    assert sinais == [{}] and api.lotes == []
+
+    def so_uma_regiao(regiao):
+        if regiao == "us-east-2":
+            raise RuntimeError("AccessDeniedException")
+        return cw
+    assert len(cc.ciclo(duas, so_uma_regiao, api, estado, agora=AGORA, sinalizar=sinalizar)) == 1
+    assert len(sinais) == 1
+
+    # A API cair bem na hora do sinal não derruba o ciclo, que já entregou tudo
+    def caida(_corpo):
+        raise cc.ErroDeEntrega("conexão recusada")
+    assert len(cc.ciclo(duas, lambda regiao: cw, api, estado, agora=AGORA, sinalizar=caida)) == 2
+
+
 def test_limite_de_requisicoes_espera_e_tenta_de_novo():
     dormiu = []
     api = ApiFalsa([(429, {}, {"Retry-After": "7"})])
