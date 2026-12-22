@@ -1,32 +1,32 @@
-# Ligação do Iosephus com o AgroGestor
+# Ligação do Iosephus com o SystemAgro
 
-Este guia explica como ligar o **AgroGestor** (banco MySQL 8 no AWS RDS e servidor do celular numa EC2) a um **Iosephus** que já está rodando na EC2 (`/opt/iosephus`).
+Este guia explica como ligar o **SystemAgro** (banco MySQL 8 no AWS RDS e servidor do celular numa EC2) a um **Iosephus** que já está rodando na EC2 (`/opt/iosephus`).
 
 ## 1. O que vai acontecer
 
-O AgroGestor grava dois logs no **CloudWatch Logs** da AWS: a auditoria do MySQL (RDS) e o arquivo `seguranca.log` do servidor do celular (em JSON, uma linha por evento). O serviço opcional `coletor-cloudwatch` do Iosephus busca esses dois grupos usando o papel IAM da própria EC2 do Iosephus — sem abrir nenhuma porta nova — e entrega os lotes em `POST /api/eventos`. A API sela cada evento (SHA-256) e normaliza para OCSF; o motor de correlação lê esse formato comum, avalia as regras e abre incidentes com prazo de SLA no painel.
+O SystemAgro grava dois logs no **CloudWatch Logs** da AWS: a auditoria do MySQL (RDS) e o arquivo `seguranca.log` do servidor do celular (em JSON, uma linha por evento). O serviço opcional `coletor-cloudwatch` do Iosephus busca esses dois grupos usando o papel IAM da própria EC2 do Iosephus — sem abrir nenhuma porta nova — e entrega os lotes em `POST /api/eventos`. A API sela cada evento (SHA-256) e normaliza para OCSF; o motor de correlação lê esse formato comum, avalia as regras e abre incidentes com prazo de SLA no painel.
 
-> **Importante:** o Iosephus **não** se conecta ao banco do AgroGestor e **não** guarda nenhuma senha dele (nem PINs ou senhas dos trabalhadores do celular).
+> **Importante:** o Iosephus **não** se conecta ao banco do SystemAgro e **não** guarda nenhuma senha dele (nem PINs ou senhas dos trabalhadores do celular).
 
 ```mermaid
 flowchart LR
-    RDS[("RDS MySQL 8\n(agrogestor-db)")] -->|"log audit\n(CSV)"| CW["CloudWatch Logs\n/aws/rds/instance/agrogestor-db/audit\n/agrogestor/campo/seguranca"]
-    EC2["EC2 AgroGestor\n(servidor do celular)"] -->|"agente CloudWatch\n(seguranca.log, JSON)"| CW
+    RDS[("RDS MySQL 8\n(systemagro-db)")] -->|"log audit\n(CSV)"| CW["CloudWatch Logs\n/aws/rds/instance/systemagro-db/audit\n/systemagro/campo/seguranca"]
+    EC2["EC2 SystemAgro\n(servidor do celular)"] -->|"agente CloudWatch\n(seguranca.log, JSON)"| CW
     CW -->|"logs:FilterLogEvents\n(papel IAM da EC2)"| COL["coletor-cloudwatch\n(perfil coletor)"]
     COL -->|"POST /api/eventos\nchave ios_... + id_origem"| API["API FastAPI\n(127.0.0.1)"]
     API -->|"SHA-256 + OCSF"| MONGO[("MongoDB\neventos · evidencias")]
-    MONGO --> MOTOR["Motor de correlação\n(regras 15 e 20–26)"]
+    MONGO --> MOTOR["Motor de correlação\n(regras 15 e 20–31)"]
     MOTOR --> INC[("Incidente com SLA\nMySQL e painel SOC")]
 ```
 
 ## 2. Antes de começar
 
-Configure primeiro o lado da AWS no AgroGestor (option group do RDS com `MARIADB_AUDIT_PLUGIN`, exportação do log `audit` para o CloudWatch e agente do CloudWatch na EC2 do celular). O passo a passo está no repositório do AgroGestor, em [`docs/deploy/LEIA-ME.md`, seção "Monitoramento pelo Iosephus"](https://github.com/joaoheliodev/agrogestor/blob/main/docs/deploy/LEIA-ME.md#monitoramento-pelo-iosephus).
+Configure primeiro o lado da AWS no SystemAgro (option group do RDS com `MARIADB_AUDIT_PLUGIN`, exportação do log `audit` para o CloudWatch e agente do CloudWatch na EC2 do celular). O passo a passo está no repositório do SystemAgro, em [`docs/deploy/LEIA-ME.md`, seção "Monitoramento pelo Iosephus"](https://github.com/joaoheliodev/systemagro/blob/main/docs/deploy/LEIA-ME.md#monitoramento-pelo-iosephus).
 
 Quando esse lado estiver pronto, existirão dois grupos no CloudWatch Logs:
 
-- `/aws/rds/instance/<nome-do-banco>/audit` (nos exemplos abaixo: `/aws/rds/instance/agrogestor-db/audit`)
-- `/agrogestor/campo/seguranca`
+- `/aws/rds/instance/<nome-do-banco>/audit` (nos exemplos abaixo: `/aws/rds/instance/systemagro-db/audit`)
+- `/systemagro/campo/seguranca`
 
 Tenha em mãos o nome real do banco RDS, a região da AWS (ex.: `sa-east-1`), o ID da conta AWS e os IPs privados/públicos que identificam o RDS e o servidor do celular no inventário.
 
@@ -60,8 +60,8 @@ INSERT INTO politicas_sla (organizacao_id, severidade, minutos_resposta, minutos
 
 -- 3. Ativos (tipo: 'SERVIDOR', 'ESTACAO', 'FIREWALL', 'REDE', 'IOT' ou 'OUTRO')
 INSERT INTO ativos (organizacao_id, hostname, ip, tipo, sistema_operacional, criticidade) VALUES
-  (@org_id, 'agrogestor-db',    '192.0.2.10', 'SERVIDOR', 'Amazon RDS MySQL 8.0', 'CRITICA'),
-  (@org_id, 'agrogestor-campo', '192.0.2.20', 'SERVIDOR', 'Ubuntu 24.04 LTS',     'ALTA');
+  (@org_id, 'systemagro-db',    '192.0.2.10', 'SERVIDOR', 'Amazon RDS MySQL 8.0', 'CRITICA'),
+  (@org_id, 'systemagro-campo', '192.0.2.20', 'SERVIDOR', 'Ubuntu 24.04 LTS',     'ALTA');
 ```
 
 Anote os IDs gerados, porque eles vão no `fontes.json` (nos exemplos seguintes usaremos organização `10`, RDS `100` e servidor do celular `101`):
@@ -79,9 +79,9 @@ Ainda em `/opt/iosephus/app`, crie uma chave própria para o coletor do CloudWat
 
 ```bash
 cd /opt/iosephus/app
-docker compose run --rm -T admin coletor-criar 10 cloudwatch-agrogestor
+docker compose run --rm -T admin coletor-criar 10 cloudwatch-systemagro
 # ou com validade de 365 dias:
-# docker compose run --rm -T admin coletor-criar 10 cloudwatch-agrogestor 365
+# docker compose run --rm -T admin coletor-criar 10 cloudwatch-systemagro 365
 ```
 
 O comando imprime a chave (`ios_<id>_<segredo>`) **uma única vez** na saída padrão — o banco guarda apenas o hash SHA-256 dela. Guarde-a para colocar no `.env` no passo seguinte.
@@ -97,12 +97,12 @@ cp /opt/iosephus/app/coletores/fontes.exemplo.json /opt/iosephus/fontes.json
 chmod 644 /opt/iosephus/fontes.json
 ```
 
-Edite `/opt/iosephus/fontes.json` (não contém senhas) trocando região, nome do banco (`agrogestor-db`), `organizacao_id` e `ativo_id`:
+Edite `/opt/iosephus/fontes.json` (não contém senhas) trocando região, nome do banco (`systemagro-db`), `organizacao_id` e `ativo_id`:
 
 ```json
 [
   {
-    "grupo": "/aws/rds/instance/agrogestor-db/audit",
+    "grupo": "/aws/rds/instance/systemagro-db/audit",
     "regiao": "sa-east-1",
     "formato": "mysql-audit",
     "tipo": "banco_dados",
@@ -112,11 +112,11 @@ Edite `/opt/iosephus/fontes.json` (não contém senhas) trocando região, nome d
     "ignorar_se_contem": [",rdsadmin,localhost,"]
   },
   {
-    "grupo": "/agrogestor/campo/seguranca",
+    "grupo": "/systemagro/campo/seguranca",
     "regiao": "sa-east-1",
-    "formato": "agrogestor-campo",
+    "formato": "systemagro-campo",
     "tipo": "autenticacao",
-    "produto": "AgroGestor (celular)",
+    "produto": "SystemAgro (celular)",
     "organizacao_id": 10,
     "ativo_id": 101
   }
@@ -129,7 +129,7 @@ Campos aceitos por cada item da lista (modelo `Fonte` em `api/app/coletor_cloudw
 |---|---|---|
 | `grupo` | Sim | Nome exato do grupo no CloudWatch Logs (1 a 512 caracteres). |
 | `regiao` | Sim | Região da AWS onde o grupo existe (ex.: `sa-east-1`, `us-east-1`). |
-| `formato` | Sim | Parser OCSF usado: `mysql-audit`, `agrogestor-campo`, `postgresql` ou `windows-security`. |
+| `formato` | Sim | Parser OCSF usado: `mysql-audit`, `systemagro-campo`, `postgresql` ou `windows-security`. |
 | `tipo` | Sim | Categoria da fonte: `autenticacao`, `firewall`, `ids`, `edr`, `dns` ou `banco_dados`. |
 | `produto` | Sim | Rótulo exibido nos eventos e incidentes (até 80 caracteres). |
 | `organizacao_id` | Sim | ID da organização dona da chave do coletor (inteiro > 0). |
@@ -169,10 +169,10 @@ No seu computador, dentro de `infra/` (com o ambiente virtual ativado), repita o
 ```bash
 cd infra
 npx aws-cdk@2 deploy -c ami_id=$AMI -c email_alerta=SEU@EMAIL \
-  -c coletor_grupos_logs="arn:aws:logs:sa-east-1:123456789012:log-group:/aws/rds/instance/agrogestor-db/audit:*,arn:aws:logs:sa-east-1:123456789012:log-group:/agrogestor/campo/seguranca:*"
+  -c coletor_grupos_logs="arn:aws:logs:sa-east-1:123456789012:log-group:/aws/rds/instance/systemagro-db/audit:*,arn:aws:logs:sa-east-1:123456789012:log-group:/systemagro/campo/seguranca:*"
 ```
 
-Troque `123456789012` pelo ID da sua conta AWS, `sa-east-1` pela região e `agrogestor-db` pelo identificador real do RDS. Esse contexto adiciona ao papel IAM da EC2 apenas a ação `logs:FilterLogEvents` nesses grupos específicos.
+Troque `123456789012` pelo ID da sua conta AWS, `sa-east-1` pela região e `systemagro-db` pelo identificador real do RDS. Esse contexto adiciona ao papel IAM da EC2 apenas a ação `logs:FilterLogEvents` nesses grupos específicos.
 
 > **Atenção:** o CDK não guarda o `-c` de um deploy para o outro. Um `cdk deploy` futuro **sem** `coletor_grupos_logs` tira a permissão, e o coletor passa a receber `AccessDeniedException`. Passe sempre a opção (ou guarde-a no seu `cdk.json` local, sem fazer commit dele com o ID da conta).
 
@@ -193,9 +193,53 @@ docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroo
 
 A última linha da saída deve mostrar `regras de banco de dados conferidas`.
 
-## 8. As regras (20 a 26)
+Em seguida, aplique também as regras de equipe, folha e contas bloqueadas (27 a 30) e as regras de login (32 e 33):
 
-Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `agrogestor-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala estas sete regras:
+```bash
+cd /opt/iosephus/app
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
+  < db/mysql/05_regras_equipe_e_folha.sql
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot iosephus' \
+  < db/mysql/06_regras_login.sql
+```
+
+As últimas linhas da saída devem mostrar `regras de equipe e folha conferidas` e `regras de login do SystemAgro conferidas`.
+
+Os dois arquivos só **criam** as regras que faltam (a 30 e a 31 entram assim, mesmo num banco que já tinha as outras); uma regra que já existe fica como está. Se você rodou o `04_regras_banco_de_dados.sql` antes de 21/12/2026, as regras 24 e 25 ficaram só com o formato antigo `agrogestor-campo` e não veem um coletor configurado com `systemagro-campo`. Conserte uma vez (pode rodar de novo, não muda nada na segunda):
+
+```sql
+UPDATE regras_deteccao
+   SET condicao = JSON_SET(condicao, '$.filtro.formatos', JSON_ARRAY('systemagro-campo', 'agrogestor-campo')),
+       nome = REPLACE(nome, 'AgroGestor', 'SystemAgro'),
+       versao = versao + 1
+ WHERE id IN (24, 25)
+   AND NOT JSON_CONTAINS(JSON_EXTRACT(condicao, '$.filtro.formatos'), '"systemagro-campo"');
+```
+
+## 8. Eventos do `systemagro-campo` e regras (20 a 33)
+
+### Eventos reconhecidos (`logs/seguranca.log`)
+
+Cada linha JSON (sem PIN, senha nem salário) é normalizada pelo leitor `api/app/normalizacao/systemagro.py` (`systemagro-campo`; o formato antigo `agrogestor-campo` continua aceito como apelido do mesmo leitor):
+
+| `evento` | Quando acontece | OCSF (`class_uid` / `activity_id` / `status_id`) | Campos relevantes |
+|---|---|---|---|
+| `login_ok` | Entrada bem-sucedida (celular ou painel) | `3002` / `1` / `1` | `usuario`, `usuario_id`, `papel`, `ip`, `aparelho_conhecido` (`true`/`false`, conforme o cookie `campo_aparelho`) |
+| `login_falhou` | Erro de PIN/senha (inclusive na reconfirmação) ou formato inválido | `3002` / `1` / `2` | `motivo` (`pin_errado`, `usuario_inexistente`, `travado`, `bloqueado`, `limite_endereco`, `formato_invalido`), `usuario`, `papel`, `ip` (nunca traz o texto digitado) |
+| `senha_confirmada` | Senha digitada de novo e aceita antes de ação sensível | `3002` / `1` / `1` | `motivo` (`abrir_folha`, `novo_administrador`, `trocar_senha_administrador`, `desativar_administrador`, `reativar_administrador`, `trocar_minha_senha`), `usuario`, `papel`, `ip` |
+| `conta_criada` | Novo trabalhador ou administrador criado (site ou terminal) | `3001` / `1` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `conta_reativada` | Acesso de trabalhador ou administrador devolvido | `3001` / `2` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `pin_trocado` | PIN de trabalhador ou senha de administrador trocada | `3001` / `3` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `conta_desativada` | Acesso de trabalhador ou administrador encerrado | `3001` / `5` / `1` | `usuario`, `papel`, `por`, `por_id`, `ip` |
+| `usuario_bloqueado` | Conta bloqueada após erros seguidos | `3001` / `9` / `1` | `usuario`, `usuario_id`, `papel`, `ip` |
+| `sessoes_encerradas` | Encerramento administrativo de sessões (sem trocar PIN/senha) | `3001` / `99` / `1` | `usuario`, `usuario_id`, `papel`, `por`, `por_id`, `ip`, `motivo` |
+| `folha_importada` | Importação de CSV da folha confirmada (só contagem de linhas, sem salários nem nomes) | `6005` / `5` / `1` | `usuario`, `usuario_id`, `papel`, `ip`, `motivo` (`linhas:<N>`) |
+
+Eventos desconhecidos entram apenas com o log bruto, sem derrubar o lote.
+
+### Regras (20 a 33)
+
+Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre `mysql-audit` e `systemagro-campo`), o arquivo `db/mysql/04_regras_banco_de_dados.sql` instala as regras **20 a 26** e **31**, o arquivo `db/mysql/05_regras_equipe_e_folha.sql` instala as regras **27 a 30**, e o arquivo `db/mysql/06_regras_login.sql` instala as regras **32 e 33**:
 
 | ID | Nome | O que dispara | Tipo | Severidade | MITRE | Estado inicial |
 |---|---|---|---|---|---|---|
@@ -203,13 +247,22 @@ Além da regra **15** (`forca_bruta_com_sucesso`, `T1110.001`, que também cobre
 | 21 | Conta do banco de dados criada, apagada ou alterada | `CREATE USER`, `DROP USER`, `ALTER USER`, `SET PASSWORD` ou papéis em `mysql-audit`/`postgresql` (classe `3001`) | `evento_unico` | `ALTA` | `T1136` | Ativa |
 | 22 | Tabela ou banco de dados apagado | `DROP TABLE`, `DROP DATABASE` ou `TRUNCATE TABLE` (classe `6005`, campo `unmapped.comando`) | `evento_unico` | `CRITICA` | `T1485` | Ativa |
 | 23 | Muitas senhas erradas no banco de dados | 10 falhas de login do mesmo IP em até 10 min (`classe_ocsf: 3002`, `status: 2`) em `mysql-audit`/`postgresql` | `limiar_por_ip` | `ALTA` | `T1110` | Ativa |
-| 24 | Muitos PINs errados no celular do AgroGestor | 10 falhas de login do mesmo IP em até 15 min (`classe_ocsf: 3002`, `status: 2`) em `agrogestor-campo` | `limiar_por_ip` | `MEDIA` | `T1110.001` | Ativa |
-| 25 | Conta do celular do AgroGestor criada ou com PIN trocado | `conta_criada` ou `pin_trocado` (`classe_ocsf: 3001`, atividades `1` e `3`) em `agrogestor-campo` | `evento_unico` | `BAIXA` | `T1098` | Ativa |
+| 24 | Muitos PINs errados no celular do SystemAgro | 10 falhas de login do mesmo IP em até 15 min (`classe_ocsf: 3002`, `status: 2`) em `systemagro-campo` | `limiar_por_ip` | `MEDIA` | `T1110.001` | Ativa |
+| 25 | Conta do celular do SystemAgro criada ou com PIN trocado | `conta_criada` ou `pin_trocado` (`classe_ocsf: 3001`, atividades `1` e `3`) em `systemagro-campo` | `evento_unico` | `BAIXA` | `T1098` | Ativa |
 | 26 | Login no banco de dados vindo de um IP fora da lista | 1 login bem-sucedido em 60 min (`classe_ocsf: 3002`, `status: 1`) vindo de IP fora de `ip_fora_de` | `limiar_por_ip` | `ALTA` | `T1078` | **Desligada** |
+| 27 | Administrador criado ou reativado no SystemAgro | `conta_criada` ou `conta_reativada` (`3001`, atividades `1` e `2`) com `unmapped.papel = administrador` em `systemagro-campo` | `evento_unico` | `MEDIA` | `T1136` | Ativa |
+| 28 | Administrador desativado no SystemAgro | `conta_desativada` (`3001`, atividade `5`) com `unmapped.papel = administrador` em `systemagro-campo` | `evento_unico` | `MEDIA` | `T1098` | Ativa |
+| 29 | Folha de pagamento aberta no SystemAgro | `senha_confirmada` (`3002`, atividade `1`, `status: 1`) com `unmapped.motivo = abrir_folha` em `systemagro-campo` | `evento_unico` | `BAIXA` | `T1213` | Ativa |
+| 30 | Conta do SystemAgro bloqueada por PIN ou senha errada | `usuario_bloqueado` (`3001`, atividade `9`) em `systemagro-campo`. Pega o ataque espalhado por vários IPs e o lento, que a 24 não vê | `evento_unico` | `MEDIA` | `T1110` | Ativa |
+| 31 | Estrutura do banco de dados alterada | `ALTER TABLE`, `RENAME TABLE` ou `CREATE TABLE AS SELECT` (cópia dos dados) em `mysql-audit`/`postgresql` (classe `6005`, campo `unmapped.comando`). Uma atualização do SystemAgro também dispara | `evento_unico` | `MEDIA` | `T1565.001` | Ativa |
+| 32 | Administrador entrou no SystemAgro de aparelho desconhecido (confira se foi você) | `login_ok` (`3002`, atividade `1`, `status: 1`) com `unmapped.papel = administrador` e `unmapped.aparelho_conhecido = false` em `systemagro-campo`. Ajuda a detectar senha roubada mesmo sem falhas antes | `evento_unico` | `MEDIA` | `T1078` | Ativa |
+| 33 | Tentativa de injeção no login do SystemAgro | `login_falhou` (`3002`, atividade `1`, `status: 2`) com `unmapped.motivo = formato_invalido` em `systemagro-campo` (usuário não numérico ou PIN com caracteres além de dígitos, sem gravar o texto digitado) | `evento_unico` | `ALTA` | `T1190` | Ativa |
+
+O leitor do `mysql-audit` lê a consulta como o banco lê: o que está num comentário executável (`/*!50000 DROP TABLE x */`, `/*M!100100 ... */`) conta, porque o banco roda; o que está num comentário comum ou num texto entre aspas não conta (`CREATE TABLE nota (t VARCHAR(60) DEFAULT 'DROP TABLE area')` não é um `DROP`).
 
 ### Como ligar a regra 26
 
-A regra 26 vem desligada porque os IPs permitidos variam em cada instalação. Entre no MySQL do Iosephus (passo 3), troque os IPs de exemplo abaixo pelos IPs/redes CIDR de onde o banco pode ser acessado (por exemplo, o IP privado da EC2 do AgroGestor e o IP do escritório) e suba a `versao` junto:
+A regra 26 vem desligada porque os IPs permitidos variam em cada instalação. Entre no MySQL do Iosephus (passo 3), troque os IPs de exemplo abaixo pelos IPs/redes CIDR de onde o banco pode ser acessado (por exemplo, o IP privado da EC2 do SystemAgro e o IP do escritório) e suba a `versao` junto:
 
 ```sql
 UPDATE regras_deteccao
@@ -240,7 +293,7 @@ UPDATE regras_deteccao
    A coluna de uso deve deixar de mostrar `nunca usado` assim que o primeiro lote chegar.
 
 3. **Teste de ponta a ponta**:
-   - **Celular (regra 24)**: com um usuário de teste, erre o PIN **10 vezes em até 15 minutos** no mesmo aparelho. O AgroGestor bloqueia o usuário no 5º erro, mas as tentativas seguintes também entram no log como `login_falhou` (motivo `bloqueado` ou `travado`) e contam para a regra. Não use a conta de um trabalhador de verdade, porque ela pode ficar travada até o administrador dar um PIN novo.
+   - **Celular (regra 24)**: com um usuário de teste, erre o PIN **10 vezes em até 15 minutos** no mesmo aparelho. O SystemAgro bloqueia o usuário no 5º erro, mas as tentativas seguintes também entram no log como `login_falhou` (motivo `bloqueado` ou `travado`) e contam para a regra. Não use a conta de um trabalhador de verdade, porque ela pode ficar travada até o administrador dar um PIN novo.
    - **Banco (regra 23)**: de uma máquina com acesso à porta 3306 do RDS, tente conectar com a senha errada **10 vezes em até 10 minutos**.
    - Abra o painel SOC (`TunelDashboard` → `http://localhost:8000`) e aguarde até cerca de 1 a 2 minutos (ciclo do coletor + ciclo de 30 s do motor): o incidente deve aparecer com as evidências íntegras.
 
@@ -256,3 +309,14 @@ UPDATE regras_deteccao
 | `ResourceNotFoundException` nos logs | `regiao` errada ou nome do `grupo` no `fontes.json` não existe ainda no CloudWatch Logs. |
 | `AccessDeniedException` ao chamar `FilterLogEvents` | Falta a permissão `-c coletor_grupos_logs=...` no `cdk deploy` (passo 6), o ARN não tem `:*` no fim, ou o RDS está em outra conta da AWS. |
 | Coletor ficou parado ou a API caiu | Não há perda imediata: o ponto de leitura fica salvo no volume Docker `coletor-estado` (`/estado/cloudwatch.json`) e só avança depois que a API confirma o lote (`201`). Ao voltar, o coletor retoma de onde parou com sobreposição de 15 min, sem duplicar eventos (graças ao `id_origem`). |
+
+## Limites conhecidos
+
+Conferidos na revisão de 21/12/2026 e na simulação de ataques ao SystemAgro (20/12/2026). Nada disso impede a ligação; são os pontos em que o Iosephus ainda não enxerga:
+
+1. **Login com a senha certa roubada**: o motor não tem regra de "primeiro login deste IP" nem de horário. O que o atacante faz depois de entrar aparece (regras 25, 27, 28 e 29), o login em si não.
+2. **Troca da senha de um administrador por outra pessoa**: `FiltroEventos.campos` só compara um campo com uma lista de valores (`$in`), não `por` com `usuario`. Hoje a troca entra na regra 25 (`BAIXA`), junto com as trocas de PIN de trabalhador.
+3. **Folha aberta de madrugada**: o motor não tem faixa de horário. A regra 29 fica como trilha em `BAIXA` (a menor severidade aceita) para toda abertura.
+4. **Regras 25 e 27 juntas**: criar um administrador dispara as duas (a 25 em `BAIXA`, a 27 em `MEDIA`). Ficou assim de propósito: a 25 é a trilha de toda conta criada.
+5. **Site e API**: o Iosephus não recebe o log do Caddy, então tentativas de invasão pelo site que o SystemAgro recusa (rotas de administrador, cookie forjado, pedidos de outro site, varredura de caminhos) não aparecem. Só os logins aparecem, pelo `logs/seguranca.log`.
+6. **Regras para `folha_importada` e `sessoes_encerradas`**: os dois eventos já são reconhecidos pelo leitor `systemagro-campo` (e apelido `agrogestor-campo`), mas ainda não têm regras de alerta próprias (entram normalizados para auditoria/consulta).

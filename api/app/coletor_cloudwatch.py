@@ -2,9 +2,9 @@
 
 Serve para o que a AWS já entrega no CloudWatch: o log de auditoria do RDS (grupo
 /aws/rds/instance/<banco>/audit) e arquivos que o agente do CloudWatch leva de uma EC2 (o log de segurança
-do AgroGestor, por exemplo). Cada grupo vira uma "fonte" no arquivo de configuração:
+do SystemAgro, por exemplo). Cada grupo vira uma "fonte" no arquivo de configuração:
 
-  [{"grupo": "/aws/rds/instance/agrogestor/audit", "regiao": "sa-east-1", "formato": "mysql-audit",
+  [{"grupo": "/aws/rds/instance/systemagro-db/audit", "regiao": "sa-east-1", "formato": "mysql-audit",
     "tipo": "banco_dados", "produto": "MySQL 8.0 (RDS)", "organizacao_id": 10, "ativo_id": 100,
     "ignorar_se_contem": [",rdsadmin,localhost,"]}]
 
@@ -181,7 +181,7 @@ def _evento(fonte: Fonte, cw: dict) -> dict:
     pelo_cloudwatch = datetime.fromtimestamp(cw["timestamp"] / 1000, tz=timezone.utc)
     bruto = cw["message"].rstrip("\r\n")[:65536]
     # A hora de quando aconteceu vem da própria linha, quando o parser sabe lê-la (o plugin de auditoria e o
-    # AgroGestor gravam a hora): o motor mede as janelas por ela. Senão, a hora que o CloudWatch registrou.
+    # SystemAgro gravam a hora): o motor mede as janelas por ela. Senão, a hora que o CloudWatch registrou.
     corpo = normalizar({"fonte": {"formato": fonte.formato}, "ocorrido_em": pelo_cloudwatch, "bruto": bruto})
     quando = corpo["time"] if corpo and isinstance(corpo.get("time"), datetime) else pelo_cloudwatch
     evento = {"organizacao_id": fonte.organizacao_id, "ocorrido_em": quando.isoformat(),

@@ -19,7 +19,7 @@ import ipaddress
 import re
 from datetime import datetime, timezone
 
-VERSAO = 1
+VERSAO = 2
 TIPOS_DE_CONEXAO = {"Undefined", "TCP/IP", "Socket", "Named pipe", "SSL/TLS", "Shared memory", "SOCKET"}
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "'": "'", '"': '"', "\\": "\\"}
 
@@ -32,7 +32,8 @@ COMANDOS = {
     "CREATE USER": (3001, 1), "DROP USER": (3001, 6), "SET PASSWORD": (3001, 3),
     "ALTER USER": (3001, 99), "RENAME USER": (3001, 99),
     "CREATE ROLE": (3001, 1), "DROP ROLE": (3001, 6),
-    "CREATE TABLE": (6005, 6), "CREATE DATABASE": (6005, 6), "CREATE INDEX": (6005, 6), "CREATE VIEW": (6005, 6),
+    "CREATE TABLE": (6005, 6), "CREATE TABLE AS SELECT": (6005, 6),
+    "CREATE DATABASE": (6005, 6), "CREATE INDEX": (6005, 6), "CREATE VIEW": (6005, 6),
     "DROP TABLE": (6005, 7), "DROP DATABASE": (6005, 7), "TRUNCATE TABLE": (6005, 7),
     "DROP INDEX": (6005, 7), "DROP VIEW": (6005, 7),
     "ALTER TABLE": (6005, 99), "ALTER DATABASE": (6005, 99), "RENAME TABLE": (6005, 99),
@@ -43,9 +44,21 @@ COMANDOS = {
 # "CREATE OR REPLACE USER" e "CREATE DEFINER=x PROCEDURE" o objeto não é a segunda palavra.
 OBJETOS = {"TABLE", "DATABASE", "SCHEMA", "INDEX", "VIEW", "USER", "ROLE", "TRIGGER", "PROCEDURE", "FUNCTION",
            "EVENT", "SERVER", "TABLESPACE"}
-COMENTARIO = re.compile(r"/\*.*?\*/|--[^\n]*|#[^\n]*", re.S)
-ENTRE_ASPAS = re.compile(r"`[^`]*`|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", re.S)
+# Uma passada só, da esquerda para a direita, como o próprio banco lê: o que vem primeiro decide se é texto
+# ou comentário. Assim um ' dentro de comentário não engole o resto da consulta, e um /* dentro de texto não
+# vira comentário.
+#   /*!50000 DROP TABLE x */ e /*M!100100 ... */ são comentários EXECUTÁVEIS: o banco roda o que está dentro.
+#   Aqui sempre se abre o de dentro, mesmo quando a versão pedida é maior que a do servidor (aí o banco não
+#   roda): um alerta a mais nesse caso raro é melhor que um DROP escondido.
+#   -- só é comentário com espaço depois (no MySQL, 1--1 é conta).
+LEXICO = re.compile(r"""
+    (?P<executavel>/\*M?!\d*)
+  | (?P<comentario>/\*.*?(?:\*/|\Z)|--(?=\s|\Z)[^\n]*|\#[^\n]*)
+  | (?P<texto>`(?:[^`]|``)*`|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")
+""", re.S | re.X)
 PALAVRA = re.compile(r"[A-Za-z]+")
+# CREATE TABLE t AS SELECT ..., CREATE TABLE t SELECT ... (o AS é opcional) e o mesmo com (SELECT ...)
+COPIA = re.compile(r"\bSELECT\b", re.I)
 TABELA = re.compile(r"\b(?:TRUNCATE(?:\s+TABLE)?|TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?((?:`[^`]+`|[\w$]+)(?:\.(?:`[^`]+`|[\w$]+))?)",
                     re.I)
 
@@ -78,9 +91,20 @@ def _campos(linha: str) -> list[str] | None:
     return partes[:8] + [objeto] + cauda.split(",")
 
 
+def _limpar(consulta: str, *, manter_nomes: bool = False) -> str:
+    """Tira os comentários (abrindo os executáveis) e os textos entre aspas. Os nomes entre crases (`tabela`)
+    ficam só com manter_nomes."""
+    def troca(m: re.Match) -> str:
+        if manter_nomes and m.group(0).startswith("`"):
+            return m.group(0)
+        return " "                     # o fim */ de um executável fica sozinho e não tem letra: não atrapalha
+    return LEXICO.sub(troca, consulta)
+
+
 def comando(consulta: str) -> str:
-    """'  /* x */ drop  table if exists t' -> 'DROP TABLE'. Nomes entre aspas e comentários não contam."""
-    limpa = COMENTARIO.sub(" ", ENTRE_ASPAS.sub(" ", consulta[:2000]))
+    """'  /* x */ drop  table if exists t' -> 'DROP TABLE'. Nomes entre aspas e comentários não contam,
+    mas o que está num comentário executável (/*! ... */) conta, porque o banco roda."""
+    limpa = _limpar(consulta)
     palavras = [p.upper() for p in PALAVRA.findall(limpa)[:12]]
     if not palavras:
         return ""
@@ -88,10 +112,15 @@ def comando(consulta: str) -> str:
     if verbo == "TRUNCATE":                               # TABLE é opcional no MySQL
         return "TRUNCATE TABLE"
     if verbo in ("CREATE", "DROP", "ALTER", "RENAME"):
+        primeiro_comando = limpa.split(";", 1)[0]
         for p in palavras[1:]:
             if p == "TEMPORARY":                          # tabela temporária some sozinha no fim da sessão
+                if verbo == "CREATE" and COPIA.search(primeiro_comando):
+                    return "CREATE TABLE AS SELECT"       # copia os dados de outra tabela (staging)
                 return f"{verbo} TEMPORARY TABLE"
             if p in OBJETOS:
+                if verbo == "CREATE" and p == "TABLE" and COPIA.search(primeiro_comando):
+                    return "CREATE TABLE AS SELECT"         # copia os dados de outra tabela
                 return f"{verbo} {'DATABASE' if p == 'SCHEMA' else p}"
         return verbo
     if palavras[:2] == ["SET", "PASSWORD"]:
@@ -136,11 +165,13 @@ def normalizar(evento: dict) -> dict | None:
         return None
     cmd = comando(objeto)
     class_uid, atividade = COMANDOS.get(cmd, (6005, 99))
-    if cmd == "ALTER USER" and "IDENTIFIED" in objeto.upper():
-        atividade = 3                                      # troca de senha
+    if cmd == "ALTER USER":
+        limpa = _limpar(objeto)
+        if re.search(r"\bIDENTIFIED\b", limpa, re.I):
+            atividade = 3                                  # troca de senha
     corpo = base | {"class_uid": class_uid, "activity_id": atividade, "status_id": status,
                     "actor": {"user": {"name": usuario}}, "query_info": {"query_string": objeto}}
     corpo["unmapped"] = base["unmapped"] | {"comando": cmd}
-    if "TABLE" in cmd and (m := TABELA.search(COMENTARIO.sub(" ", objeto))):
+    if "TABLE" in cmd and (m := TABELA.search(_limpar(objeto, manter_nomes=True))):
         corpo["table"] = {"name": m.group(1).replace("`", "")}
     return corpo

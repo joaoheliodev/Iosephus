@@ -40,7 +40,7 @@ class Fonte(BaseModel):
     produto: str = Field(max_length=80)
     coletor: str | None = Field(default=None, max_length=80)   # rótulo declarado pelo agente
     # Escolhe o parser (app.normalizacao.PARSERS)
-    formato: Literal["windows-security", "postgresql", "mysql-audit", "agrogestor-campo"] | None = None
+    formato: Literal["windows-security", "postgresql", "mysql-audit", "systemagro-campo", "agrogestor-campo"] | None = None
 
 
 class Rede(BaseModel):
