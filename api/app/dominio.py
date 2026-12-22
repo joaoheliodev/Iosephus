@@ -1,5 +1,6 @@
 """Regras de negócio puras, sem banco: fáceis de testar."""
 import hashlib
+import ipaddress
 import json
 from datetime import datetime, timezone
 
@@ -53,6 +54,53 @@ def transicao_valida(atual: str, novo: str) -> bool:
 def severidade_alerta(severidade_regra: str, ip_em_ioc: bool) -> str:
     """Logon bem-sucedido vindo de IP já conhecido como malicioso é sempre crítico."""
     return "CRITICA" if ip_em_ioc else severidade_regra
+
+
+# IPv6 da internet. Fora daqui (fe80::, fd00::), todos os aparelhos do lugar têm a mesma rede
+IPV6_INTERNET = ipaddress.IPv6Network("2000::/3")
+GRUPO = "[0-9a-f]{1,4}"
+
+
+def _rede_64(ip: str) -> ipaddress.IPv6Network | None:
+    try:
+        endereco = ipaddress.IPv6Address(ip)
+    except ValueError:                             # IPv4
+        return None
+    if endereco.scope_id or endereco not in IPV6_INTERNET:
+        return None
+    return ipaddress.IPv6Network((int(endereco), 64), strict=False)
+
+
+def origem_de(ip: str) -> str:
+    """Quem conta como "o mesmo atacante": no IPv4, o IP; no IPv6 da internet, a rede /64.
+
+    Cada casa ou celular recebe uma /64 inteira, e trocar de IP dentro dela a cada tentativa é de graça. É a
+    mesma conta que o SystemAgro faz no limite de PINs errados.
+    """
+    rede = _rede_64(ip)
+    return ip if rede is None else str(rede)
+
+
+def padroes_da_origem(ip: str) -> list[str]:
+    """Expressões que casam com todo IP da mesma rede /64, e só com eles. Vazio: o IP conta sozinho.
+
+    O evento guarda o IP em texto, na forma curta (RFC 5952): o "::" fica no lugar da maior sequência de
+    zeros. Então a mesma rede aparece escrita de mais de um jeito: 2001:db8:1::1 e 2001:db8:1:0:a:b:c:d são
+    vizinhos. Todas começam por texto fixo, para a busca usar o índice.
+    """
+    rede = _rede_64(ip)
+    if rede is None:
+        return []
+    grupos = [f"{int(g, 16):x}" for g in rede.network_address.exploded.split(":")[:4]]
+    padroes = [f"^{':'.join(grupos)}:"]            # os quatro grupos da rede por extenso
+    antes_dos_zeros = 4
+    while grupos[antes_dos_zeros - 1] == "0":      # sempre para: em 2000::/3 o primeiro não é zero
+        antes_dos_zeros -= 1
+    if antes_dos_zeros < 4:                        # o "::" começa dentro da rede: sobram até 4 grupos depois
+        padroes.append(f"^{':'.join(grupos[:antes_dos_zeros])}::({GRUPO}(:{GRUPO}){{0,3}})?$")
+    elif grupos[1:3] == ["0", "0"]:                # o "::" cabe inteiro na rede: 2001::5:a:b:c:d
+        padroes.append(f"^{grupos[0]}::{grupos[3]}(:{GRUPO}){{4}}$")
+    return padroes
 
 
 def integridade(hash_mysql: str, evento: dict | None) -> str:

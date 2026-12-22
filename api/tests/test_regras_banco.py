@@ -450,3 +450,94 @@ def test_do_cloudwatch_ao_incidente(cliente_api, novo_coletor, como_motor, mongo
         motor.correlacionar()
     [alerta] = mongo_root.alertas.find({"regra.id": 20, "resumo.ip_origem": ip})
     assert alerta["status"] == "PROMOVIDO" and alerta["resumo"]["acao"] == "GRANT"
+
+
+# ------------------------------------------------------------------ IPv6: quem troca de IP dentro da rede (/64)
+def _pins_errados(rede: str, quantos: int, inicio: datetime) -> list[dict]:
+    """PINs errados no celular, cada um de um IP diferente da mesma rede."""
+    return [_agro(inicio + timedelta(seconds=3 * i), evento="login_falhou", motivo="pin_errado", usuario_id=7,
+                  usuario="Maria", papel="trabalhador", ip=f"{rede}::{i + 1:x}") for i in range(quantos)]
+
+
+def test_ipv6_trocando_de_ip_a_cada_tentativa_conta_como_um_so(cliente_api, chave, correlacionar, mongo_root,
+                                                              mysql_root):
+    inicio = _inicio_num_balde(timedelta(seconds=60), janela_min=15)      # regra 24: 10 em 15 min
+    _enviar(cliente_api, chave, _pins_errados("2001:db8:24:1", 10, inicio)
+            + _pins_errados("2001:db8:24:2", 9, inicio) + _pins_errados("2001:db8:24:3", 1, inicio)   # redes vizinhas
+            + _pins_errados("fd00:0:0:24", 10, inicio))                   # rede local: 10 aparelhos, 1 erro cada
+    correlacionar()
+    correlacionar()                                                       # a sobreposição relê: nada repete
+    [alerta] = _alertas(mongo_root, 24, **{"resumo.ip_origem": {"$regex": "^(2001:db8:24:|fd00:)"}})
+    assert alerta["resumo"]["ip_origem"] == "2001:db8:24:1::/64" and alerta["resumo"]["eventos"] == 10
+    _, historico, evidencias = _incidente(mysql_root, alerta["incidente_id"])
+    assert historico == ["Promovido pelo motor: 10 eventos de 2001:db8:24:1::/64 em até 15 min (usuários: Maria)"]
+    assert evidencias == 10
+
+
+def test_ipv6_acerto_de_outro_ip_da_mesma_rede(cliente_api, chave, correlacionar, mongo_root):
+    """Regra 15: as falhas vêm de um IP e o login certo de outro, da mesma casa."""
+    agora = _agora() - timedelta(minutes=5)
+    eventos = [_mysql(agora + timedelta(seconds=5 * i), "app", f"2001:db8:15::a:{i:x}", "FAILED_CONNECT", retorno=1045)
+               for i in range(20)]
+    certo = agora + timedelta(seconds=110)
+    _enviar(cliente_api, chave, eventos + [_mysql(certo, "app", "2001:db8:15:0:1:2:3:4", "CONNECT"),
+                                           _mysql(certo, "app", "2001:db8:15:1::1", "CONNECT")])   # outra rede
+    correlacionar()
+    [alerta] = _alertas(mongo_root, 15, **{"resumo.ip_origem": {"$regex": "^2001:db8:15:"}})
+    assert alerta["resumo"]["ip_origem"] == "2001:db8:15::/64" and alerta["resumo"]["falhas"] == 20
+
+
+def test_ipv6_eventos_da_mesma_rede_no_mesmo_incidente(cliente_api, chave, correlacionar, mongo_root):
+    agora = _agora() - timedelta(minutes=1)
+    _enviar(cliente_api, chave, [_mysql(agora, "app", ip, "QUERY", "GRANT ALL ON *.* TO 'app'@'%'")
+                                 for ip in ("2001:db8:20::1", "2001:db8:20::2", "2001:db8:20:1::1")])
+    correlacionar()
+    incidente = {a["resumo"]["ip_origem"]: a["incidente_id"]
+                 for a in _alertas(mongo_root, 20, **{"resumo.ip_origem": {"$regex": "^2001:db8:20:"}})}
+    assert len(incidente) == 3                                            # um alerta por evento, com o IP exato
+    assert incidente["2001:db8:20::1"] == incidente["2001:db8:20::2"] != incidente["2001:db8:20:1::1"]
+
+
+def test_ipv6_malicioso_no_meio_da_rede_eleva_a_severidade(cliente_api, chave, correlacionar, mongo_root):
+    """O IP conhecido fez só uma das tentativas, e não foi a última."""
+    inicio = _inicio_num_balde(timedelta(seconds=60), janela_min=15)
+    mongo_root.indicadores_ameaca.insert_one({"tipo": "ipv6", "valor": "2001:db8:66::3", "tags": ["botnet"],
+                                              "fontes": [{"nome": "teste", "confianca": 80}]})
+    try:
+        _enviar(cliente_api, chave, _pins_errados("2001:db8:66", 10, inicio))
+        correlacionar()
+    finally:
+        mongo_root.indicadores_ameaca.delete_one({"valor": "2001:db8:66::3"})
+    [alerta] = _alertas(mongo_root, 24, **{"resumo.ip_origem": "2001:db8:66::/64"})
+    assert alerta["severidade"] == "CRITICA" and alerta["enriquecimento"]["ip"] == "2001:db8:66::3"
+
+
+def test_ipv6_com_lista_de_ips_cada_um_conta_sozinho(cliente_api, chave, correlacionar, mongo_root, mysql_root):
+    """Regra 26: o servidor liberado e o vizinho dele têm a mesma rede, e só o vizinho é estranho."""
+    with mysql_root.connect() as c:
+        original = c.execute(text("SELECT condicao FROM regras_deteccao WHERE id = 26")).scalar()
+    with mysql_root.begin() as c:
+        c.execute(text("""UPDATE regras_deteccao SET ativa = TRUE, versao = versao + 1,
+                              condicao = JSON_SET(condicao, '$.ip_fora_de',
+                                                  JSON_ARRAY('2001:db8:26::5/128', '0.0.0.0/0'))
+                           WHERE id = 26"""))
+    try:
+        agora = _agora() - timedelta(minutes=1)
+        _enviar(cliente_api, chave, [_mysql(agora, "app", ip, "CONNECT")
+                                     for ip in ("2001:db8:26::5", "2001:db8:26::5", "2001:db8:26::6")])
+        correlacionar()
+        [fora] = _alertas(mongo_root, 26, **{"resumo.ip_origem": {"$regex": "^2001:db8:26:"}})
+        assert fora["resumo"]["ip_origem"] == "2001:db8:26::6" and fora["resumo"]["eventos"] == 1
+    finally:
+        with mysql_root.begin() as c:
+            c.execute(text("UPDATE regras_deteccao SET ativa = FALSE, condicao = :c WHERE id = 26"), {"c": original})
+
+
+def test_ipv6_busca_so_o_pedaco_do_indice_daquela_rede(mongo_root):
+    """Senão, cada PIN errado de IPv6 faria o motor ler todas as falhas guardadas."""
+    from app.motor import _toda_a_rede_de
+
+    plano = mongo_root.eventos.find({"organizacao_id": 7, "ocsf.src_endpoint.ip": _toda_a_rede_de("2001:db8:1::1"),
+                                     "ativo_id": 42, "ocsf.class_uid": 3002, "ocsf.status_id": 2}).explain()
+    plano = str(plano["queryPlanner"]["winningPlan"])
+    assert '["2001:db8:1::", "2001:db8:1:;")' in plano and '["2001:db8:1:0:", "2001:db8:1:0;")' in plano, plano

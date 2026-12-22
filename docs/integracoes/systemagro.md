@@ -272,6 +272,17 @@ UPDATE regras_deteccao
  WHERE id = 26;
 ```
 
+### Quando o site fica atrás da Cloudflare
+
+Com o proxy da Cloudflare ligado (nuvem laranja), quem se conecta ao servidor é ela, e o IP de quem usa vem no cabeçalho `CF-Connecting-IP`. O Iosephus lê o campo `ip` do `seguranca.log`, então a ordem importa:
+
+1. **Publique antes** a versão do SystemAgro que lê esse cabeçalho (commit `5e106b3`, de 22/12/2026, ou mais nova) e só depois ligue o proxy. Com uma versão anterior, todo login chega com um IP da Cloudflare: os erros de pessoas diferentes se somam nas regras 15 e 24, e o alerta não diz de onde veio.
+2. **Confira depois de ligar**: entre pelo celular e veja, no servidor, a última linha do log (`sudo tail -1 /opt/systemagro/logs/seguranca.log`). O `ip` tem de ser o seu, e não um das faixas em `deploy/cloudflare-faixas.txt` do SystemAgro.
+
+A Cloudflare também atende por IPv6. Nele, cada casa ou celular recebe uma rede `/64` inteira e pode trocar de IP a cada tentativa, por isso as regras 15, 23 e 24 contam a rede, como o limite de PINs errados do SystemAgro. O alerta mostra a rede (`2001:db8:1:2::/64`), e cada evidência mostra o IP exato.
+
+A regra 26 não muda, porque o banco não passa pela Cloudflare.
+
 ## 9. Conferir que funciona
 
 1. **Acompanhar os ciclos do coletor**:
@@ -318,5 +329,5 @@ Conferidos na revisão de 21/12/2026 e na simulação de ataques ao SystemAgro (
 2. **Troca da senha de um administrador por outra pessoa**: `FiltroEventos.campos` só compara um campo com uma lista de valores (`$in`), não `por` com `usuario`. Hoje a troca entra na regra 25 (`BAIXA`), junto com as trocas de PIN de trabalhador.
 3. **Folha aberta de madrugada**: o motor não tem faixa de horário. A regra 29 fica como trilha em `BAIXA` (a menor severidade aceita) para toda abertura.
 4. **Regras 25 e 27 juntas**: criar um administrador dispara as duas (a 25 em `BAIXA`, a 27 em `MEDIA`). Ficou assim de propósito: a 25 é a trilha de toda conta criada.
-5. **Site e API**: o Iosephus não recebe o log do Caddy, então tentativas de invasão pelo site que o SystemAgro recusa (rotas de administrador, cookie forjado, pedidos de outro site, varredura de caminhos) não aparecem. Só os logins aparecem, pelo `logs/seguranca.log`.
+5. **Site e API**: o Iosephus não recebe o log do Caddy, então tentativas de invasão pelo site que o SystemAgro recusa (rotas de administrador, cookie forjado, pedidos de outro site, varredura de caminhos) não aparecem. Só os logins aparecem, pelo `logs/seguranca.log`. Quem for ligar o log do Caddy com o site atrás da Cloudflare precisa tirar o IP de `request.headers.Cf-Connecting-Ip`, e só quando o `remote_ip` estiver numa faixa dela: quem fala direto com o servidor pode inventar esse cabeçalho.
 6. **Regras para `folha_importada` e `sessoes_encerradas`**: os dois eventos já são reconhecidos pelo leitor `systemagro-campo` (e apelido `agrogestor-campo`), mas ainda não têm regras de alerta próprias (entram normalizados para auditoria/consulta).

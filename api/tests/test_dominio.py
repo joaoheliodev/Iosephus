@@ -1,8 +1,11 @@
+import ipaddress
+import random
+import re
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 
 from app.dominio import (ZERO, em_milissegundos, hash_evento, hash_linha_historico, historico_integro,
-                         integridade, severidade_alerta, sha256, transicao_valida)
+                         integridade, origem_de, padroes_da_origem, severidade_alerta, sha256, transicao_valida)
 
 QUANDO = datetime(2026, 11, 29, 3, 22, 2, 123000, tzinfo=timezone.utc)
 EVENTO = {"organizacao_id": 7, "ativo_id": 42, "fonte": {"tipo": "autenticacao", "produto": "Windows Security"},
@@ -44,6 +47,36 @@ def test_transicoes():
 def test_severidade_com_ioc():
     assert severidade_alerta("ALTA", True) == "CRITICA"
     assert severidade_alerta("ALTA", False) == "ALTA"
+
+
+def test_origem_no_ipv4_e_o_ip_e_no_ipv6_da_internet_e_a_rede():
+    assert origem_de("203.0.113.45") == "203.0.113.45"
+    assert origem_de("2001:db8:1:2::1") == origem_de("2001:DB8:1:2:ffff::9") == "2001:db8:1:2::/64"
+    assert origem_de("2001:db8:1:3::1") == "2001:db8:1:3::/64"          # a rede vizinha é outra pessoa
+    # Rede local, próprio aparelho, IPv4 escrito como IPv6 e IP com interface: cada um conta sozinho
+    for sozinho in ("fe80::1", "fd00::1", "::1", "::ffff:203.0.113.45", "2001:db8::1%eth0"):
+        assert origem_de(sozinho) == sozinho and padroes_da_origem(sozinho) == []
+    assert padroes_da_origem("203.0.113.45") == []
+
+
+def test_padroes_da_origem_pegam_a_rede_inteira_e_so_ela():
+    """O texto do IPv6 muda com os zeros (2001:db8:1::1 e 2001:db8:1:0:a:b:c:d são vizinhos). Sorteia IPs
+    cheios de zeros, vizinhos e quase vizinhos, e compara com a conta do ipaddress."""
+    sorteio = random.Random(64)
+
+    def ip(rede: list[int]) -> str:
+        grupos = rede + [sorteio.choice((0, 0, 1, 0xabcd)) for _ in range(4)]
+        return str(ipaddress.IPv6Address(":".join(f"{g:x}" for g in grupos)))
+
+    vizinhos = 0
+    for _ in range(20_000):
+        rede = [sorteio.choice((0x2001, 0x2804))] + [sorteio.choice((0, 0, 1, 0xabcd)) for _ in range(3)]
+        outra = rede if sorteio.random() < 0.5 else rede[:1] + [sorteio.choice((0, 0, 1)) for _ in range(3)]
+        a, b = ip(rede), ip(outra)
+        casou = any(re.search(p, b) for p in padroes_da_origem(a))
+        assert casou == (origem_de(a) == origem_de(b)), (a, b, padroes_da_origem(a))
+        vizinhos += casou
+    assert 10_000 < vizinhos < 20_000                                   # sorteou dos dois tipos
 
 
 def test_integridade():

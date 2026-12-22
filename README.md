@@ -98,6 +98,7 @@ If the process dies between steps, **reconciliation** (every 5 min) finishes the
   - **Two declarative rule types** power database and SystemAgro detection (`db/mysql/04_regras_banco_de_dados.sql`, rules 20–26 and 31, with rule 26 disabled; `db/mysql/05_regras_equipe_e_folha.sql`, rules 27–30; and `db/mysql/06_regras_login.sql`, rules 32–33):
     - `evento_unico`: opens one alert per event matching a declarative `filtro` (`classe_ocsf`, `atividades`, `status`, `formatos`, `campos`), such as `GRANT`/`REVOKE`, user changes, `DROP`/`TRUNCATE` (even inside a `/*! */` executable comment), schema changes or table copies, and SystemAgro account/PIN changes or account lockouts. Repeated events from the same IP against the same asset attach to the open incident.
     - `limiar_por_ip`: counts `N` matching events from the same IP against the same asset within `janela_min` minutes (for example, wrong passwords without a success, or a login from outside `ip_fora_de` CIDR allowlists).
+  - **IPv6 is counted per `/64` network** in all three conditions: every home or phone gets a whole `/64`, so switching addresses inside it on each attempt doesn't hide the attack. The exception is a rule with `ip_fora_de`, where each address counts on its own.
   - Atomic deduplication (one unique key per attack and window); repeated attacks on the same target are grouped **into the incident that is already open**. A faulty rule is isolated and doesn't stop the others.
   - Enriches alerts with `indicadores_ameaca` (IoCs): a known malicious IP raises severity to `CRITICA`.
 
@@ -417,7 +418,7 @@ When stopped, the instance costs only the disk and the backups. With `-c email_a
 ```bash
 pip install -r api/requirements-dev.txt
 
-# API suite (150 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
+# API suite (158 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
 # roles, $jsonSchema, and TTL as production. Starts the databases, tests, and removes everything.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # arguments go to pytest
@@ -433,7 +434,7 @@ Without Docker, `cd api && python -m pytest` runs only the tests that don't need
 
 What the suite covers, among other things:
 - **Custody**: role without `update` on evidence, evidence tampered with in MongoDB, history rewritten as root (broken chain), triggers that block moving status backward or changing the customer, each account's `GRANT`s (`1142`/`1143`).
-- **Engine**: late, out-of-order, and resent events; two engines at once; grouping into the open incident; provider SLA fallback; a faulty rule isolated; PostgreSQL brute force; failures in the same second as the success; `evento_unico`, `limiar_por_ip`, `ip_fora_de`, and rules 20–31.
+- **Engine**: late, out-of-order, and resent events; two engines at once; grouping into the open incident; provider SLA fallback; a faulty rule isolated; PostgreSQL brute force; failures in the same second as the success; `evento_unico`, `limiar_por_ip`, `ip_fora_de`, IPv6 sources that switch addresses, and rules 20–31.
 - **Authentication**: two-step login, replayed code rejected, code attempt limit, logout, password change killing sessions, renewal ceiling, forged tokens, a rate limiter that holds **across 4 processes**, RFC 6238 test vectors.
 - **Ingestion**: revoked, expired, or foreign-organization keys, batch retries, `id_origem` deduplication across batches, out-of-range clocks, integers larger than 64 bits, OCSF parsers (`windows-security`, `postgresql`, `mysql-audit`, `systemagro-campo` / alias `agrogestor-campo`).
 - **CloudWatch collector & CDK**: overlap re-reads, state persistence, `422`/`429` handling, `ignorar_se_contem`, and least-privilege `logs:FilterLogEvents` IAM policy (`coletor_grupos_logs`).
@@ -468,7 +469,7 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   │   ├── incidentes.py          # Queue, KPIs, details with integrity checks, claim, status changes
 │   │   ├── cli.py                 # Admin CLI
 │   │   └── static/                # SOC dashboard (plain HTML/CSS/JS, strict CSP)
-│   └── tests/                     # 150 tests: conftest.py provides each process's account
+│   └── tests/                     # 158 tests: conftest.py provides each process's account
 ├── coletores/
 │   └── fontes.exemplo.json        # Example CloudWatch Logs sources configuration
 ├── db/
