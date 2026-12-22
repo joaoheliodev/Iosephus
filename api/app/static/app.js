@@ -164,7 +164,7 @@ async function abrir(id, marcar = true) {
 
   if (d.alerta && d.alerta.enriquecimento) {
     blocos.push(el("div", { class: "aviso-ioc" },
-      `IP ${d.alerta.resumo.ip_origem} consta em inteligência de ameaças (${(d.alerta.enriquecimento.tags || []).join(", ")}; confiança ${d.alerta.enriquecimento.confianca ?? "?"}).`));
+      `IP ${d.alerta.enriquecimento.ip || d.alerta.resumo.ip_origem} consta em inteligência de ameaças (${(d.alerta.enriquecimento.tags || []).join(", ")}; confiança ${d.alerta.enriquecimento.confianca ?? "?"}).`));
   }
   blocos.push(acoes(i, d.proximos_status));
 

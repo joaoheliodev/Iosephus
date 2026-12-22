@@ -29,6 +29,7 @@ from . import coletores, mfa
 from .coletores import Coletor
 from .config import settings
 from .db import mysql, utc
+from .dominio import origem_de
 from .limites import limitador
 
 log = logging.getLogger("iosephus.auth")
@@ -146,9 +147,7 @@ def _chave_por_ip(ip: str) -> str | None:
         return None
     if not endereco.is_global:
         return None
-    if endereco.version == 6:
-        return f"login:ip:{ipaddress.ip_network(f'{ip}/64', strict=False)}"
-    return f"login:ip:{ip}"
+    return f"login:ip:{origem_de(ip)}"
 
 
 def _chave_por_conta(ip: str, email: str) -> str:
