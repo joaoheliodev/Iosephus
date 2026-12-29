@@ -1,7 +1,7 @@
 # FastAPI 0.165 traz Starlette >= 1.6: corrige o DoS pelo cabeçalho Range nos arquivos
 # estáticos (CVE-2025-62727) e a remontagem de request.url pelo Host (CVE-2026-48710, CVE-2026-54282)
 fastapi==0.165.*
-uvicorn[standard]==0.54.*
+uvicorn[standard]==0.58.*
 pydantic-settings==2.16.*
 SQLAlchemy==2.1.*
 PyMySQL==1.2.*
