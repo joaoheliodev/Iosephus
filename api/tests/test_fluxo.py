@@ -79,6 +79,7 @@ def test_ingestao_exige_chave_e_organizacao(ambiente, chave):
 
 def test_fluxo_completo(ambiente, como_motor, chave, mysql_root):
     from app import motor
+    from app.incidentes import conferir_custodia
 
     cliente, m = ambiente
     m.eventos.delete_many({})
@@ -130,6 +131,7 @@ def test_fluxo_completo(ambiente, como_motor, chave, mysql_root):
         m.evidencias.update_one({"evento_id": doc["_id"]}, {"$set": {campo: valor}})
         d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
         assert [e["integridade"] for e in d["evidencias"]].count("ADULTERADA") == 1, campo
+        assert inc.id in conferir_custodia()["evidencia_com_problema"]
         m.evidencias.update_one({"evento_id": doc["_id"]}, {"$set": {"evento": original}})
     d = cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()
     assert {e["integridade"] for e in d["evidencias"]} == {"INTEGRA"}
@@ -151,12 +153,15 @@ def test_fluxo_completo(ambiente, como_motor, chave, mysql_root):
     assert d["incidente"]["encerrado_em"] is not None
     assert [x["status_novo"] for x in d["historico"]] == ["ABERTO", "EM_ANALISE", "CONTIDO", "ENCERRADO"]
     assert d["historico_integro"] is True and "hash_linha" not in d["historico"][0]
+    conferencia = conferir_custodia()
+    assert inc.id not in conferencia["historico_quebrado"] + conferencia["evidencia_com_problema"]
 
     # Quem tem root no MySQL e reescreve a trilha também aparece no painel: a cadeia de hash quebra
     with mysql_root.begin() as c:
         c.execute(text("UPDATE incidente_historico SET comentario = 'Falso positivo' "
                        "WHERE incidente_id = :i AND status_novo = 'CONTIDO'"), {"i": inc.id})
     assert cliente.get(f"/api/incidentes/{inc.id}", headers=h).json()["historico_integro"] is False
+    assert inc.id in conferir_custodia()["historico_quebrado"]
 
     # Gestor do cliente vê, mas não altera
     hg = _login(cliente, "ti@valeverde.example")

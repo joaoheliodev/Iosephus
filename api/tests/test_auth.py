@@ -150,6 +150,22 @@ def test_senha_gravada_por_versao_antiga_do_argon2_continua_entrando(cliente_api
     assert _senha(cliente_api, "outra-senha").status_code == 401
 
 
+def test_conferir_avisa_quando_a_chave_do_mfa_e_outra(conta, segredo, monkeypatch, capsys):
+    """Dados de uma cópia com o .env de outra instalação: as provas valem, mas o autenticador não abre."""
+    from cryptography.fernet import Fernet
+
+    from app import cli
+    from app.config import settings
+
+    monkeypatch.setattr("app.incidentes.conferir_custodia", lambda: {
+        "incidentes": 0, "historicos": 0, "evidencias": 0, "historico_quebrado": [], "evidencia_com_problema": []})
+    cli.main(["conferir"])
+    assert conta not in capsys.readouterr().err
+    monkeypatch.setattr(settings(), "mfa_chave", Fernet.generate_key().decode())
+    cli.main(["conferir"])
+    assert conta in capsys.readouterr().err
+
+
 def test_renovar_mantem_a_sessao_e_respeita_o_teto(cliente_api, conta, mysql_root):
     token = _senha(cliente_api).json()["token"]
     novo = cliente_api.post("/api/auth/renovar", headers=_h(token)).json()["token"]
