@@ -9,10 +9,12 @@
   docker compose run --rm admin coletor-listar [organizacao_id]
   docker compose exec motor python -m app.cli correlacionar                  # roda um ciclo do motor agora
   docker compose exec motor python -m app.cli reconciliar
+  docker compose exec api python -m app.cli conferir                         # refaz a conta de todas as provas
 """
 import getpass
 import sys
 
+from cryptography.fernet import InvalidToken
 from sqlalchemy import text
 
 from . import coletores, mfa
@@ -99,6 +101,30 @@ def coletor_listar(organizacao_id: str | None = None) -> None:
         print(f"{c.id:>5}  {c.cliente}  ·  {c.nome}  ·  {situacao}  ·  {uso}")
 
 
+def conferir() -> None:
+    """Todas as provas, de uma vez: o voltar_dados.sh roda isto depois de devolver uma cópia."""
+    from .incidentes import conferir_custodia
+
+    verificar_schema()
+    r = conferir_custodia()
+    print(f"{r['incidentes']} incidentes, {r['historicos']} linhas de histórico e {r['evidencias']} evidências "
+          "conferidos")
+    with mysql().connect() as c:
+        segredos = c.execute(text("SELECT email, mfa_segredo FROM usuarios WHERE mfa_segredo IS NOT NULL")).all()
+    for u in segredos:
+        try:
+            mfa.decifrar(settings().mfa_chave, u.mfa_segredo)
+        except InvalidToken:   # .env de outra instalação: a prova está boa, mas a pessoa não entra
+            print(f"{u.email}: a MFA_CHAVE deste .env não abre o segundo fator desta conta. Cadastre de novo com "
+                  "mfa-ativar.", file=sys.stderr)
+    problemas = [f"{nome} nos incidentes {', '.join(map(str, ids))}"
+                 for nome, ids in (("histórico alterado", r["historico_quebrado"]),
+                                   ("evidência alterada ou ausente", r["evidencia_com_problema"])) if ids]
+    if problemas:
+        sys.exit("; ".join(problemas))
+    print("cadeia de provas íntegra")
+
+
 COMANDOS = {"definir-senha": (definir_senha, 1, 1), "mfa-ativar": (mfa_ativar, 1, 1),
             "mfa-desativar": (mfa_desativar, 1, 1), "sessoes-encerrar": (sessoes_encerrar, 1, 1),
             "coletor-criar": (coletor_criar, 2, 3),
@@ -114,6 +140,8 @@ def main(argv: list[str]) -> None:
         from .motor import reconciliar
         verificar_schema()
         print(reconciliar())
+    elif argv == ["conferir"]:
+        conferir()
     elif argv and argv[0] in COMANDOS and COMANDOS[argv[0]][1] <= len(argv) - 1 <= COMANDOS[argv[0]][2]:
         COMANDOS[argv[0]][0](*argv[1:])
     else:

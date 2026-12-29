@@ -201,6 +201,16 @@ docker compose exec mongo mongosh -u root -p --authenticationDatabase admin iose
 docker compose down -v
 ```
 
+### Cópia de Segurança
+
+```bash
+./scripts/copiar_dados.sh                       # os dois bancos num arquivo só, com o painel ligado
+./scripts/voltar_dados.sh --ensaio ARQUIVO      # prova a cópia num projeto Docker à parte
+./scripts/voltar_dados.sh ARQUIVO               # troca os dados do painel pelos da cópia
+```
+
+O que vai na cópia, o que guardar à parte (o `.env`) e como agendar: [docs/copia-de-seguranca.md](docs/copia-de-seguranca.md).
+
 ---
 
 ## Cenário de Demonstração: Vale Verde
@@ -304,6 +314,12 @@ Os ciclos do motor também podem ser disparados na hora, de dentro do container 
 ```bash
 docker compose exec motor python -m app.cli correlacionar
 docker compose exec motor python -m app.cli reconciliar
+```
+
+E a cadeia de provas inteira (histórico e evidências de todos os incidentes) pode ser refeita de uma vez:
+
+```bash
+docker compose exec api python -m app.cli conferir
 ```
 
 ---
@@ -419,12 +435,13 @@ Desligada, a instância custa só o disco e os backups. Com `-c email_alerta=...
 ```bash
 pip install -r api/requirements-dev.txt
 
-# Suíte da API (162 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
+# Suíte da API (164 testes) contra MySQL 8.4 e MongoDB 8.0 de verdade: mesmas imagens, schema,
 # GRANTs, roles, $jsonSchema e TTL da produção. Sobe os bancos, testa e apaga tudo no fim.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # argumentos vão para o pytest
 
-# Fumaça: constrói as imagens, sobe a pilha inteira e confere que o ataque simulado vira incidente
+# Fumaça: constrói as imagens, sobe a pilha inteira, confere que o ataque simulado vira incidente
+# e prova que uma cópia dos dados volta inteira
 ./scripts/fumaca.sh
 
 # Infraestrutura (12 testes): síntese, propriedades do stack e cdk-nag, sem conta AWS
@@ -472,7 +489,7 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   │   ├── projetos.py            # Projetos conectados: situação, fontes e último contato
 │   │   ├── cli.py                 # CLI de administração
 │   │   └── static/                # Dashboard SOC (HTML/CSS/JS puro, CSP restrita)
-│   └── tests/                     # 162 testes: conftest.py sobe as contas de cada processo
+│   └── tests/                     # 164 testes: conftest.py sobe as contas de cada processo
 ├── coletores/
 │   └── fontes.exemplo.json        # Exemplo de configuração das fontes do CloudWatch Logs
 ├── db/
@@ -493,10 +510,13 @@ O GitHub Actions (`.github/workflows/testes.yml`, com actions fixadas por commit
 │   ├── gerar_env.sh               # Gera os segredos (--completar só acrescenta os que faltam)
 │   ├── simular_ataque.py          # Cenário Vale Verde, 45 eventos (só biblioteca padrão)
 │   ├── testar.sh                  # Suíte contra bancos reais em containers
-│   ├── fumaca.sh                  # Pilha inteira + ataque simulado
+│   ├── fumaca.sh                  # Pilha inteira + ataque simulado + ensaio da cópia
+│   ├── copiar_dados.sh            # Cópia de segurança dos dois bancos, com o painel ligado
+│   ├── voltar_dados.sh            # Devolve uma cópia, ou só a testa (--ensaio)
 │   └── atualizar_ec2.sh           # Atualização na EC2 (chamado pelo SSM)
 ├── docs/
 │   ├── auditoria-e-evolucao.md    # Auditoria do código e plano de evolução em 4 fases
+│   ├── copia-de-seguranca.md      # Copiar, testar e voltar os dados do painel
 │   └── integracoes/systemagro.md  # Guia de ligação com o SystemAgro
 ├── .github/                       # CI (actions fixadas por SHA) e Dependabot
 └── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + API + motor + CLI (admin) + coletor CloudWatch (coletor)

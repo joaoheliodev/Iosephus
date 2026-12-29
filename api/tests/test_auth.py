@@ -141,6 +141,31 @@ def test_trocar_a_senha_derruba_todas_as_sessoes(cliente_api, conta, como_admin,
     assert [cliente_api.get("/api/auth/eu", headers=_h(t)).status_code for t in tokens] == [401, 401]
 
 
+def test_senha_gravada_por_versao_antiga_do_argon2_continua_entrando(cliente_api, conta, mysql_root):
+    """Hash gerado com o argon2-cffi 23.1: atualizar a biblioteca não pode trancar quem já tem senha."""
+    antigo = "$argon2id$v=19$m=65536,t=3,p=4$CPZld8+J/LTqQI6MOW294w$WCNCAV3r84ThdcpysGY/51UMFPWHKnI/AEASlaD3Fsg"
+    with mysql_root.begin() as c:
+        c.execute(text("UPDATE usuarios SET senha_hash = :h WHERE email = :e"), {"h": antigo, "e": conta})
+    assert _senha(cliente_api, "senha-de-antes-da-atualizacao").status_code == 200
+    assert _senha(cliente_api, "outra-senha").status_code == 401
+
+
+def test_conferir_avisa_quando_a_chave_do_mfa_e_outra(conta, segredo, monkeypatch, capsys):
+    """Dados de uma cópia com o .env de outra instalação: as provas valem, mas o autenticador não abre."""
+    from cryptography.fernet import Fernet
+
+    from app import cli
+    from app.config import settings
+
+    monkeypatch.setattr("app.incidentes.conferir_custodia", lambda: {
+        "incidentes": 0, "historicos": 0, "evidencias": 0, "historico_quebrado": [], "evidencia_com_problema": []})
+    cli.main(["conferir"])
+    assert conta not in capsys.readouterr().err
+    monkeypatch.setattr(settings(), "mfa_chave", Fernet.generate_key().decode())
+    cli.main(["conferir"])
+    assert conta in capsys.readouterr().err
+
+
 def test_renovar_mantem_a_sessao_e_respeita_o_teto(cliente_api, conta, mysql_root):
     token = _senha(cliente_api).json()["token"]
     novo = cliente_api.post("/api/auth/renovar", headers=_h(token)).json()["token"]

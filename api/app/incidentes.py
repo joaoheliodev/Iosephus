@@ -152,6 +152,29 @@ def detalhe(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.ler"
     }
 
 
+def conferir_custodia() -> dict:
+    """Recalcula a cadeia do histórico e o hash das evidências de todos os incidentes, como a tela de detalhe
+    faz com um. Devolve quantos foram conferidos e o id de cada incidente com problema."""
+    r = {"incidentes": 0, "historicos": 0, "evidencias": 0, "historico_quebrado": [], "evidencia_com_problema": []}
+    m = mongo()
+    with mysql().connect() as c:
+        for i in c.execute(text("SELECT id FROM incidentes ORDER BY id")).scalars().all():
+            trilha = c.execute(text("SELECT * FROM incidente_historico WHERE incidente_id = :i ORDER BY id"),
+                               {"i": i}).all()
+            evidencias = c.execute(text("SELECT evento_id, hash_sha256 FROM incidente_evidencia "
+                                        "WHERE incidente_id = :i"), {"i": i}).all()
+            docs = {str(d["evento_id"]): d["evento"] for d in m.evidencias.find(
+                {"evento_id": {"$in": [ObjectId(e.evento_id) for e in evidencias]}}, {"evento_id": 1, "evento": 1})}
+            r["incidentes"] += 1
+            r["historicos"] += len(trilha)
+            r["evidencias"] += len(evidencias)
+            if not historico_integro(trilha):
+                r["historico_quebrado"].append(i)
+            if any(integridade(e.hash_sha256, docs.get(e.evento_id)) != "INTEGRA" for e in evidencias):
+                r["evidencia_com_problema"].append(i)
+    return r
+
+
 @router.post("/{incidente_id}/assumir")
 def assumir(incidente_id: int, usuario: Usuario = Depends(exigir("incidente.alterar_status"))):
     with mysql().begin() as c:
