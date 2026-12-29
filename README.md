@@ -203,6 +203,16 @@ docker compose exec mongo mongosh -u root -p --authenticationDatabase admin iose
 docker compose down -v
 ```
 
+### Backup
+
+```bash
+./scripts/copiar_dados.sh                       # both databases in a single file, with the panel running
+./scripts/voltar_dados.sh --ensaio FILE         # proves the backup in a separate Docker project
+./scripts/voltar_dados.sh FILE                  # replaces the panel's data with the backup's
+```
+
+What the backup holds, what to keep separately (the `.env`), and how to schedule it: [docs/copia-de-seguranca.md](docs/copia-de-seguranca.md) (Portuguese).
+
 ---
 
 ## Demo Scenario: Vale Verde
@@ -306,6 +316,12 @@ Engine cycles can also be triggered on demand, from inside the engine container:
 ```bash
 docker compose exec motor python -m app.cli correlacionar
 docker compose exec motor python -m app.cli reconciliar
+```
+
+The whole chain of custody (history and evidence of every incident) can be recomputed at once:
+
+```bash
+docker compose exec api python -m app.cli conferir
 ```
 
 ---
@@ -421,7 +437,7 @@ When stopped, the instance costs only the disk and the backups. With `-c email_a
 ```bash
 pip install -r api/requirements-dev.txt
 
-# API suite (162 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
+# API suite (164 tests) against real MySQL 8.4 and MongoDB 8.0: the same images, schema, GRANTs,
 # roles, $jsonSchema, and TTL as production. Starts the databases, tests, and removes everything.
 ./scripts/testar.sh
 ./scripts/testar.sh -k custodia            # arguments go to pytest
@@ -474,7 +490,7 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   │   ├── projetos.py            # Connected projects: status, sources, and last contact
 │   │   ├── cli.py                 # Admin CLI
 │   │   └── static/                # SOC dashboard (plain HTML/CSS/JS, strict CSP)
-│   └── tests/                     # 162 tests: conftest.py provides each process's account
+│   └── tests/                     # 164 tests: conftest.py provides each process's account
 ├── coletores/
 │   └── fontes.exemplo.json        # Example CloudWatch Logs sources configuration
 ├── db/
@@ -495,10 +511,13 @@ GitHub Actions (`.github/workflows/testes.yml`, with actions pinned by commit) r
 │   ├── gerar_env.sh               # Generates secrets (--completar only adds missing ones)
 │   ├── simular_ataque.py          # Vale Verde scenario, 45 events (standard library only)
 │   ├── testar.sh                  # Suite against real databases in containers
-│   ├── fumaca.sh                  # Whole stack + simulated attack
+│   ├── fumaca.sh                  # Whole stack + simulated attack + backup rehearsal
+│   ├── copiar_dados.sh            # Backup of both databases, with the panel running
+│   ├── voltar_dados.sh            # Restores a backup, or just tests it (--ensaio)
 │   └── atualizar_ec2.sh           # Update on EC2 (invoked through SSM)
 ├── docs/
 │   ├── auditoria-e-evolucao.md    # Code audit and 4-phase evolution plan (Portuguese)
+│   ├── copia-de-seguranca.md      # Backing up, testing, and restoring the panel's data (Portuguese)
 │   └── integracoes/systemagro.md  # SystemAgro integration guide (Portuguese)
 ├── .github/                       # CI (actions pinned by SHA) and Dependabot
 └── docker-compose.yml             # MySQL 8.4 + MongoDB 8.0 + API + engine + CLI (admin) + CloudWatch collector (coletor)
